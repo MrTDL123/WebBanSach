@@ -31,7 +31,7 @@ namespace WebApp.Admin.Auth
             _circuitSessionState = circuitSessionState;
         }
 
-        // Chu Kỳ kiểm tra trạng thái xác thực mỗi 5p
+        // Chu Kỳ kiểm tra trạng thái xác thực mỗi 10
         protected override TimeSpan RevalidationInterval => TimeSpan.FromMinutes(10);
         
         public override async Task<AuthenticationState> GetAuthenticationStateAsync()

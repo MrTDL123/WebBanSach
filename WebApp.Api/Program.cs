@@ -9,7 +9,6 @@ using Microsoft.AspNetCore.HttpLogging;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Scalar.AspNetCore;
-using System.Security.Claims;
 using WebApp.Api.Data;
 using WebApp.Api.Endpoints;
 using WebApp.Api.Entities;
@@ -109,6 +108,8 @@ builder.Services.ConfigureApplicationCookie(options =>
     options.Cookie.HttpOnly = true;
     options.Cookie.SameSite = SameSiteMode.Lax;
     options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+    // Dùng chung cookie cho mọi path (WebApp.Customer/WebApp.Admin đọc lại cookie này)
+    options.Cookie.Path = "/";
 
     options.ExpireTimeSpan = TimeSpan.FromDays(7);
     options.SlidingExpiration = true;
@@ -134,7 +135,7 @@ builder.Services.ConfigureApplicationCookie(options =>
             var userManager = context.HttpContext.RequestServices.GetRequiredService<UserManager<User>>();
             var dbUser = await userManager.FindByIdAsync(user);
 
-            // ✅ Kiểm tra SecurityStamp - nếu không khớp = cookie bị thay đổi/hết hạn
+            // Kiểm tra SecurityStamp - nếu không khớp = cookie bị thay đổi/hết hạn
             var securityStamp = context.Principal?.FindFirst("AspNet.Identity.SecurityStamp")?.Value;
             if (dbUser == null || dbUser.SecurityStamp != securityStamp)
             {

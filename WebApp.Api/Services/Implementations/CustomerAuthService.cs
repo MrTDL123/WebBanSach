@@ -549,7 +549,8 @@ namespace WebApp.Api.Services.Implementations
             {
                 new Claim(ClaimTypes.NameIdentifier, user.Id),
                 new Claim(ClaimTypes.Name, user.FullName ?? user.UserName ?? ""),
-                new Claim(ClaimTypes.Email, user.Email ?? "")
+                new Claim(ClaimTypes.Email, user.Email ?? ""),
+                new Claim("AspNet.Identity.SecurityStamp", user.SecurityStamp ?? "")
             };
 
             foreach (var role in roles)

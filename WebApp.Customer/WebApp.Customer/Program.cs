@@ -1,6 +1,6 @@
-using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Identity;
 using WebApp.Customer.Client.Auth;
 using WebApp.Customer.Client.Extensions;
 using WebApp.Customer.Client.Services.Base;
@@ -63,17 +63,25 @@ builder.Services.AddHttpsRedirection(options =>
     options.HttpsPort = 7035;
 });
 
-// Cấu hình cơ chế (authentication scheme) để AuthenticationHandler ưu tiên cookie khi xác thực
-builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
-    .AddCookie(CookieAuthenticationDefaults.AuthenticationScheme, options =>
+// QUAN TRỌNG: Phải dùng CHÍNH XÁC scheme name mà WebApp.Api dùng để ghi cookie.
+// WebApp.Api gọi ConfigureApplicationCookie(...) -> ghi cookie dưới scheme "Identity.Application".
+// Tên scheme nằm trong DataProtection purpose nên nếu dùng "Cookies" thì cookie do API cấp
+// sẽ KHÔNG giải mã được ở đây (auth luôn là anonymous khi pre-render).
+builder.Services.AddAuthentication(IdentityConstants.ApplicationScheme)
+    .AddCookie(IdentityConstants.ApplicationScheme, options =>
     {
         options.Cookie.Name = ".WebBanSach.Auth";
         options.Cookie.HttpOnly = true;
         options.Cookie.SameSite = SameSiteMode.Lax;
         options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+        options.Cookie.Path = "/"; // Bắt buộc khi API và Web dùng chung cookie trên cùng domain
 
         options.ExpireTimeSpan = TimeSpan.FromDays(7);
         options.SlidingExpiration = true;
+
+        // Trang đăng nhập thực tế của WebApp.Customer (Pages/Auth/Login.razor)
+        options.LoginPath = "/dang-nhap";
+        options.AccessDeniedPath = "/dang-nhap";
     });
 
 var app = builder.Build();
