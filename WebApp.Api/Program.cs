@@ -6,6 +6,7 @@ using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpLogging;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Scalar.AspNetCore;
@@ -151,6 +152,15 @@ builder.Services.Configure<JwtSettings>(builder.Configuration.GetSection("JwtSet
 // Cấu hình Authentication kết hợp Cookie và JwtBearer thông qua PolicyScheme
 const string SmartAuthScheme = "SmartAuthScheme";
 var jwtSettings = builder.Configuration.GetSection("JwtSettings").Get<JwtSettings>() ?? new JwtSettings();
+
+// Khóa thật phải được nạp qua user-secrets (dev) hoặc biến môi trường (production), không commit vào appsettings.json.
+if (string.IsNullOrWhiteSpace(jwtSettings.SecretKey) || jwtSettings.SecretKey.Length < 32)
+{
+    throw new InvalidOperationException(
+        "Cấu hình JwtSettings:SecretKey không hợp lệ. " +
+        "Vui lòng đặt khóa bí mật (ít nhất 32 ký tự) qua 'dotnet user-secrets' hoặc biến môi trường 'JwtSettings__SecretKey'.");
+}
+
 var jwtKeyBytes = Encoding.UTF8.GetBytes(jwtSettings.SecretKey);
 
 builder.Services.AddAuthentication(options =>
@@ -256,14 +266,29 @@ builder.Services.AddHttpsRedirection(options =>
 {
     // Tránh lưu cache các dữ liệu chưa mã hóa từ Http trước khi được chuyển sang https
     options.RedirectStatusCode = StatusCodes.Status307TemporaryRedirect;
-    options.HttpsPort = 7188; // port https của API (cần phải sửa nếu lên Production)
+
+    // Đọc cổng HTTPS từ cấu hình thay vì hardcode; chỉ gán khi có giá trị hợp lệ > 0
+    var httpsPort = builder.Configuration.GetValue<int?>("HttpsRedirection:HttpsPort");
+    if (httpsPort is > 0)
+    {
+        options.HttpsPort = httpsPort.Value;
+    }
+});
+
+// Tin cậy header X-Forwarded-For / X-Forwarded-Proto khi API nằm sau reverse proxy (YARP)
+// để lấy đúng IP client và scheme thật; chỉ áp dụng cho proxy tin cậy (mặc định: loopback)
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
 });
 
 builder.Services.AddHttpLogging(logging =>
 {
-    logging.LoggingFields = HttpLoggingFields.All;
-    logging.RequestHeaders.Add("Cookie");
-    logging.ResponseHeaders.Add("Set-Cookie");
+    // Chỉ ghi metadata an toàn của request/response, KHÔNG ghi Cookie/Set-Cookie/Authorization/body
+    logging.LoggingFields = HttpLoggingFields.RequestMethod
+        | HttpLoggingFields.RequestPath
+        | HttpLoggingFields.ResponseStatusCode
+        | HttpLoggingFields.Duration;
 });
 
 
@@ -286,6 +311,9 @@ else
     // Bật Hsts ở Production
     app.UseHsts();
 }
+
+// Phải chạy trước UseHttpsRedirection để nhận đúng IP/scheme từ proxy (YARP)
+app.UseForwardedHeaders();
 
 app.UseHttpsRedirection();
 app.UseStaticFiles();
