@@ -22,6 +22,7 @@ namespace WebApp.Api.Services.Implementations
         private readonly IHttpContextAccessor _httpContextAccessor;
         private readonly IJwtTokenService _jwtTokenService;
         private readonly AppDbContext _dbContext;
+        private readonly IFileStorageService _fileStorageService;
 
         public CustomerAuthService(
             UserManager<User> userManager,
@@ -29,7 +30,8 @@ namespace WebApp.Api.Services.Implementations
             RoleManager<Role> roleManager,
             IHttpContextAccessor httpContextAccessor,
             IJwtTokenService jwtTokenService,
-            AppDbContext dbContext)
+            AppDbContext dbContext,
+            IFileStorageService fileStorageService)
         {
             _userManager = userManager;
             _signInManager = signInManager;
@@ -37,6 +39,7 @@ namespace WebApp.Api.Services.Implementations
             _httpContextAccessor = httpContextAccessor;
             _jwtTokenService = jwtTokenService;
             _dbContext = dbContext;
+            _fileStorageService = fileStorageService;
         }
 
         public async Task<ApiResponse<AuthResponseDto>> LoginCustomerAsync(CustomerLoginDto dto)
@@ -478,45 +481,29 @@ namespace WebApp.Api.Services.Implementations
                 return ApiResponse<AuthResponseDto>.FailureResult(ex.Message);
             }
 
-            // Xử lý lưu avatar nếu có ảnh Base64 được gửi lên
+            // Xử lý lưu avatar nếu có ảnh Base64 được gửi lên (dùng FileStorageService kiểm tra Magic Bytes + đúng đuôi)
             if (!string.IsNullOrWhiteSpace(dto.AvatarBase64))
             {
-                var base64Data = dto.AvatarBase64;
-                if (base64Data.Contains(","))
-                {
-                    base64Data = base64Data.Split(',')[1];
-                }
-
                 try
                 {
-                    var bytes = Convert.FromBase64String(base64Data);
-                    if (bytes.Length <= 5 * 1024 * 1024)
+                    var newAvatarUrl = await _fileStorageService.SaveBase64ImageAsync(
+                        dto.AvatarBase64,
+                        "images/avatars",
+                        $"avatar_{user.Id}");
+
+                    // Chỉ xóa avatar cũ sau khi file mới đã ghi thành công
+                    if (!string.IsNullOrEmpty(user.AvatarUrl))
                     {
-                        var safeFileName = $"avatar_{user.Id}_{Guid.NewGuid():N}.jpg";
-                        var uploadsFolder = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", "images", "avatars");
-                        if (!Directory.Exists(uploadsFolder))
-                        {
-                            Directory.CreateDirectory(uploadsFolder);
-                        }
-
-                        // Xóa avatar cũ nếu có
-                        if (!string.IsNullOrEmpty(user.AvatarUrl))
-                        {
-                            var oldFilePath = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", user.AvatarUrl.TrimStart('/'));
-                            if (File.Exists(oldFilePath))
-                            {
-                                File.Delete(oldFilePath);
-                            }
-                        }
-
-                        var filePath = Path.Combine(uploadsFolder, safeFileName);
-                        await File.WriteAllBytesAsync(filePath, bytes);
-                        user.UpdateAvatar($"/images/avatars/{safeFileName}");
+                        _fileStorageService.DeletePhysicalFile(user.AvatarUrl);
                     }
+
+                    user.UpdateAvatar(newAvatarUrl);
                 }
-                catch
+                catch (Exception ex) when (ex is InvalidOperationException or FormatException or ArgumentException)
                 {
-                    // Bỏ qua nếu có lỗi giải mã ảnh
+                    // [BẢO MẬT] Không nuốt lỗi ảnh giả mạo/quá dung lượng: trả thông báo rõ ràng cho client
+                    return ApiResponse<AuthResponseDto>.FailureResult(
+                        "Ảnh đại diện không hợp lệ hoặc không đúng định dạng (chỉ chấp nhận PNG, JPG, JPEG, WEBP, tối đa 5MB).");
                 }
             }
 

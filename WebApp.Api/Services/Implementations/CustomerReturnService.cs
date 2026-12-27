@@ -18,10 +18,12 @@ namespace WebApp.Api.Services.Implementations
     public class CustomerReturnService : ICustomerReturnService
     {
         private readonly AppDbContext _dbContext;
+        private readonly IFileStorageService _fileStorageService;
 
-        public CustomerReturnService(AppDbContext dbContext)
+        public CustomerReturnService(AppDbContext dbContext, IFileStorageService fileStorageService)
         {
             _dbContext = dbContext;
+            _fileStorageService = fileStorageService;
         }
 
         public async Task<ApiResponse<ReturnRequestSummaryDto>> CreateReturnRequestAsync(string userId, CreateReturnRequestDto dto)
@@ -91,39 +93,33 @@ namespace WebApp.Api.Services.Implementations
                 calculatedRefundAmount = order.TotalAmount;
             }
 
-            // 5. Xử lý lưu các ảnh minh chứng (Base64) an toàn lên đĩa nếu có
+            // 5. Xử lý lưu các ảnh minh chứng (Base64) an toàn qua FileStorageService (Magic Bytes + đúng đuôi thực tế)
             var savedImageUrls = new List<string>();
             if (dto.EvidenceImagesBase64 != null && dto.EvidenceImagesBase64.Count > 0)
             {
-                var uploadsFolder = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", "images", "returns");
-                if (!Directory.Exists(uploadsFolder))
-                {
-                    Directory.CreateDirectory(uploadsFolder);
-                }
-
                 for (int i = 0; i < dto.EvidenceImagesBase64.Count; i++)
                 {
                     var base64Str = dto.EvidenceImagesBase64[i];
                     if (string.IsNullOrWhiteSpace(base64Str)) continue;
 
-                    if (base64Str.Contains(","))
-                    {
-                        base64Str = base64Str.Split(',')[1];
-                    }
-
                     try
                     {
-                        var bytes = Convert.FromBase64String(base64Str);
-                        if (bytes.Length > 5 * 1024 * 1024) continue;
-
-                        var safeFileName = $"return_{order.OrderId}_{Guid.NewGuid():N}.jpg";
-                        var filePath = Path.Combine(uploadsFolder, safeFileName);
-                        await File.WriteAllBytesAsync(filePath, bytes);
-                        savedImageUrls.Add($"/images/returns/{safeFileName}");
+                        var savedUrl = await _fileStorageService.SaveBase64ImageAsync(
+                            base64Str,
+                            "images/returns",
+                            $"return_{order.OrderId}");
+                        savedImageUrls.Add(savedUrl);
                     }
-                    catch
+                    catch (Exception ex) when (ex is InvalidOperationException or FormatException or ArgumentException)
                     {
-                        // Bỏ qua nếu có lỗi giải mã một ảnh cụ thể
+                        // Không nuốt lỗi ảnh giả mạo/quá dung lượng: dọn ảnh đã lưu và báo lỗi rõ ràng
+                        foreach (var savedUrl in savedImageUrls)
+                        {
+                            _fileStorageService.DeletePhysicalFile(savedUrl);
+                        }
+
+                        return ApiResponse<ReturnRequestSummaryDto>.FailureResult(
+                            "Ảnh minh chứng không hợp lệ hoặc không đúng định dạng (chỉ chấp nhận PNG, JPG, JPEG, WEBP, tối đa 5MB).");
                     }
                 }
             }

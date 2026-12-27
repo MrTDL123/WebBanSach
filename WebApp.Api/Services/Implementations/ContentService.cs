@@ -93,6 +93,12 @@ namespace WebApp.Api.Services.Implementations
         public async Task<ApiResponse<bool>> UpdateProductAsync(UpdateProductDto dto)
         {
             using var transaction = await _context.Database.BeginTransactionAsync();
+
+            // Gom file cũ cần xóa để chỉ xóa sau khi DB commit thành công
+            var filesToDelete = new List<string>();
+            // File mới vừa ghi trong request này, dùng để dọn nếu transaction rollback/lỗi
+            var newFilesToCleanup = new List<string>();
+
             try
             {
                 var product = await _context.Products
@@ -114,11 +120,17 @@ namespace WebApp.Api.Services.Implementations
 
                 if (!string.IsNullOrEmpty(dto.MainImageBase64))
                 {
-                    _fileStorageService.DeletePhysicalFile(product.MainImageUrl);
-                    product.MainImageUrl = await _fileStorageService.SaveBase64ImageAsync(
+                    var newMainImageUrl = await _fileStorageService.SaveBase64ImageAsync(
                         dto.MainImageBase64, 
                         $"uploads/products/{product.ProductId}", 
                         "main");
+
+                    if (!string.IsNullOrEmpty(product.MainImageUrl))
+                    {
+                        filesToDelete.Add(product.MainImageUrl);
+                    }
+                    newFilesToCleanup.Add(newMainImageUrl);
+                    product.MainImageUrl = newMainImageUrl;
                 }
 
                 // 3. Cập nhật Album ảnh phụ
@@ -132,20 +144,26 @@ namespace WebApp.Api.Services.Implementations
                             var existingImg = product.ProductImages.FirstOrDefault(x => x.ImageId == item.ImageId);
                             if (existingImg != null)
                             {
-                                _fileStorageService.DeletePhysicalFile(existingImg.ImageUrl); // Xóa file vật lý
+                                if (!string.IsNullOrEmpty(existingImg.ImageUrl))
+                                {
+                                    filesToDelete.Add(existingImg.ImageUrl); // Chỉ xóa file vật lý sau commit
+                                }
                                 _context.ProductImages.Remove(existingImg); // Xóa trong DB
                             }
                         }
                         // TH2: Thêm mới ảnh phụ
                         else if (item.ImageId == 0 && !string.IsNullOrEmpty(item.Base64Data))
                         {
+                            var newGalleryUrl = await _fileStorageService.SaveBase64ImageAsync(
+                                item.Base64Data, 
+                                $"uploads/products/{product.ProductId}", 
+                                $"gallery_{item.DisplayOrder}");
+                            newFilesToCleanup.Add(newGalleryUrl);
+
                             _context.ProductImages.Add(new ProductImage
                             {
                                 ProductId = product.ProductId,
-                                ImageUrl = await _fileStorageService.SaveBase64ImageAsync(
-                                    item.Base64Data, 
-                                    $"uploads/products/{product.ProductId}", 
-                                    $"gallery_{item.DisplayOrder}"),
+                                ImageUrl = newGalleryUrl,
                                 DisplayOrder = item.DisplayOrder
                             });
                         }
@@ -164,11 +182,38 @@ namespace WebApp.Api.Services.Implementations
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
 
+                // Chỉ xóa file cũ sau khi DB đã commit thành công (tránh mất ảnh khi rollback)
+                foreach (var oldUrl in filesToDelete)
+                {
+                    try
+                    {
+                        _fileStorageService.DeletePhysicalFile(oldUrl);
+                    }
+                    catch
+                    {
+                        // Best-effort: lỗi xóa file cũ không làm hỏng kết quả cập nhật DB
+                    }
+                }
+
                 return ApiResponse<bool>.SuccessResult(true, "Cập nhật sản phẩm thành công.");
             }
             catch (Exception ex)
             {
                 await transaction.RollbackAsync();
+
+                // Best-effort: dọn các file mới vừa ghi nếu DB rollback/lỗi
+                foreach (var newUrl in newFilesToCleanup)
+                {
+                    try
+                    {
+                        _fileStorageService.DeletePhysicalFile(newUrl);
+                    }
+                    catch
+                    {
+                        // Best-effort
+                    }
+                }
+
                 return ApiResponse<bool>.FailureResult($"Lỗi khi cập nhật sản phẩm: {ex.Message}");
             }
         }
