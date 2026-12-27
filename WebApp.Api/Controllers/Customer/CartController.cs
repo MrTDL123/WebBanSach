@@ -8,7 +8,7 @@ namespace WebApp.Api.Controllers.Customer
 {
     [ApiController]
     [Route("api/cart")]
-    [AllowAnonymous]
+    [Authorize]
     public class CartController : ControllerBase
     {
         private readonly ICustomerCartService _cartService;

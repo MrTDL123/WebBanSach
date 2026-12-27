@@ -12,8 +12,7 @@ namespace WebApp.Api.Services.Implementations
         private readonly AppDbContext _context;
         private readonly ICurrentUserService _currentUserService;
 
-        // In-memory fallback cart cho guest/khi DB trống hoặc chưa có tài khoản
-        private static readonly Dictionary<string, List<CartItemDto>> _guestCarts = new();
+        private const string LoginRequiredMessage = "Vui lòng đăng nhập để sử dụng giỏ hàng.";
 
         public CustomerCartService(AppDbContext context, ICurrentUserService currentUserService)
         {
@@ -26,8 +25,7 @@ namespace WebApp.Api.Services.Implementations
             var userId = _currentUserService.UserId;
             if (string.IsNullOrEmpty(userId))
             {
-                var guestItems = GetOrCreateGuestCart("guest");
-                return ApiResponse<CartDto>.SuccessResult(new CartDto(guestItems));
+                return ApiResponse<CartDto>.FailureResult(LoginRequiredMessage);
             }
 
             var cart = await _context.Carts
@@ -65,93 +63,86 @@ namespace WebApp.Api.Services.Implementations
             }
 
             var userId = _currentUserService.UserId;
-
-            // Nếu người dùng chưa đăng nhập, thao tác trên In-memory Cart
             if (string.IsNullOrEmpty(userId))
             {
-                var guestItems = GetOrCreateGuestCart("guest");
-                var existing = guestItems.FirstOrDefault(i => i.ProductId == dto.ProductId);
-
-                if (existing != null)
-                {
-                    var updated = existing with { Quantity = existing.Quantity + dto.Quantity };
-                    guestItems.Remove(existing);
-                    guestItems.Add(updated);
-                }
-                else
-                {
-                    // Lấy thông tin sản phẩm
-                    var p = await _context.Products.AsNoTracking().FirstOrDefaultAsync(x => x.ProductId == dto.ProductId);
-                    if (p != null)
-                    {
-                        guestItems.Add(new CartItemDto(
-                            p.ProductId,
-                            p.Title,
-                            p.MainImageUrl,
-                            p.Price,
-                            p.Price * (1 - p.DiscountPercent / 100m),
-                            dto.Quantity,
-                            p.StockQuantity
-                        ));
-                    }
-                    else
-                    {
-                        // Fallback sản phẩm mẫu nếu DB chưa seed
-                        guestItems.Add(new CartItemDto(
-                            dto.ProductId,
-                            $"Tác phẩm cổ điển #{dto.ProductId}",
-                            "/images/book-placeholder.svg",
-                            150000,
-                            150000,
-                            dto.Quantity,
-                            50
-                        ));
-                    }
-                }
-
-                return ApiResponse<CartDto>.SuccessResult(new CartDto(guestItems));
+                return ApiResponse<CartDto>.FailureResult(LoginRequiredMessage);
             }
 
-            // Người dùng đã đăng nhập: xử lý DB với transaction/lock tối ưu
-            var cart = await _context.Carts
-                .Include(c => c.CartItems)
-                .FirstOrDefaultAsync(c => c.UserId == userId);
-
-            if (cart == null)
-            {
-                cart = new Cart
-                {
-                    UserId = userId,
-                    CreatedAt = DateTime.UtcNow,
-                    UpdatedAt = DateTime.UtcNow
-                };
-                _context.Carts.Add(cart);
-                await _context.SaveChangesAsync();
-            }
-
-            var product = await _context.Products.FirstOrDefaultAsync(p => p.ProductId == dto.ProductId && p.IsActive);
+            // Kiểm tra sản phẩm còn kinh doanh và còn tồn kho trước khi tạo/sửa giỏ
+            var product = await _context.Products
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.ProductId == dto.ProductId && p.IsActive);
             if (product == null)
             {
                 return ApiResponse<CartDto>.FailureResult("Sách không tồn tại hoặc đã ngừng kinh doanh.");
             }
 
-            var cartItem = cart.CartItems.FirstOrDefault(ci => ci.ProductId == dto.ProductId);
-            if (cartItem != null)
+            if (product.StockQuantity <= 0)
             {
-                cartItem.Quantity += dto.Quantity;
-                if (cartItem.Quantity > product.StockQuantity)
+                return ApiResponse<CartDto>.FailureResult($"Sản phẩm \"{product.Title}\" đã hết hàng.");
+            }
+
+            var cart = await _context.Carts
+                .Include(c => c.CartItems)
+                .FirstOrDefaultAsync(c => c.UserId == userId);
+
+            var existingItem = cart?.CartItems.FirstOrDefault(ci => ci.ProductId == dto.ProductId);
+            var requestedQuantity = (existingItem?.Quantity ?? 0) + dto.Quantity;
+            if (requestedQuantity > product.StockQuantity)
+            {
+                return ApiResponse<CartDto>.FailureResult(
+                    $"Sản phẩm \"{product.Title}\" chỉ còn {product.StockQuantity} sản phẩm trong kho.");
+            }
+
+            if (cart == null)
+            {
+                var newCart = new Cart
                 {
-                    cartItem.Quantity = product.StockQuantity;
+                    UserId = userId,
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                };
+                _context.Carts.Add(newCart);
+                try
+                {
+                    await _context.SaveChangesAsync();
+                    cart = newCart;
                 }
+                catch (DbUpdateException)
+                {
+                    // Request khác đã tạo giỏ cho cùng UserId
+                    // Tách entity lỗi khỏi change tracker rồi nạp lại giỏ hiện có thay vì trả lỗi 500.
+                    _context.Entry(newCart).State = EntityState.Detached;
+                    cart = await _context.Carts
+                        .Include(c => c.CartItems)
+                        .FirstOrDefaultAsync(c => c.UserId == userId);
+                    if (cart == null)
+                    {
+                        return ApiResponse<CartDto>.FailureResult("Không thể khởi tạo giỏ hàng. Vui lòng thử lại.");
+                    }
+
+                    // Giỏ vừa được request khác tạo có thể đã có sẵn sản phẩm → kiểm tra tồn kho lại
+                    existingItem = cart.CartItems.FirstOrDefault(ci => ci.ProductId == dto.ProductId);
+                    requestedQuantity = (existingItem?.Quantity ?? 0) + dto.Quantity;
+                    if (requestedQuantity > product.StockQuantity)
+                    {
+                        return ApiResponse<CartDto>.FailureResult(
+                            $"Sản phẩm \"{product.Title}\" chỉ còn {product.StockQuantity} sản phẩm trong kho.");
+                    }
+                }
+            }
+
+            if (existingItem != null)
+            {
+                existingItem.Quantity = requestedQuantity;
             }
             else
             {
-                var qty = Math.Min(dto.Quantity, product.StockQuantity);
                 cart.CartItems.Add(new CartItem
                 {
                     CartId = cart.CartId,
                     ProductId = dto.ProductId,
-                    Quantity = qty
+                    Quantity = dto.Quantity
                 });
             }
 
@@ -166,17 +157,7 @@ namespace WebApp.Api.Services.Implementations
             var userId = _currentUserService.UserId;
             if (string.IsNullOrEmpty(userId))
             {
-                var guestItems = GetOrCreateGuestCart("guest");
-                var existing = guestItems.FirstOrDefault(i => i.ProductId == dto.ProductId);
-                if (existing != null)
-                {
-                    guestItems.Remove(existing);
-                    if (dto.Quantity > 0)
-                    {
-                        guestItems.Add(existing with { Quantity = dto.Quantity });
-                    }
-                }
-                return ApiResponse<CartDto>.SuccessResult(new CartDto(guestItems));
+                return ApiResponse<CartDto>.FailureResult(LoginRequiredMessage);
             }
 
             var cart = await _context.Carts
@@ -197,6 +178,21 @@ namespace WebApp.Api.Services.Implementations
                 }
                 else
                 {
+                    // Chỉ cho cập nhật nếu sản phẩm còn Active và không vượt tồn kho
+                    var product = await _context.Products
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(p => p.ProductId == dto.ProductId && p.IsActive);
+                    if (product == null)
+                    {
+                        return ApiResponse<CartDto>.FailureResult("Sách không tồn tại hoặc đã ngừng kinh doanh.");
+                    }
+
+                    if (dto.Quantity > product.StockQuantity)
+                    {
+                        return ApiResponse<CartDto>.FailureResult(
+                            $"Sản phẩm \"{product.Title}\" chỉ còn {product.StockQuantity} sản phẩm trong kho.");
+                    }
+
                     item.Quantity = dto.Quantity;
                 }
                 cart.UpdatedAt = DateTime.UtcNow;
@@ -211,9 +207,7 @@ namespace WebApp.Api.Services.Implementations
             var userId = _currentUserService.UserId;
             if (string.IsNullOrEmpty(userId))
             {
-                var guestItems = GetOrCreateGuestCart("guest");
-                guestItems.RemoveAll(i => i.ProductId == productId);
-                return ApiResponse<CartDto>.SuccessResult(new CartDto(guestItems));
+                return ApiResponse<CartDto>.FailureResult(LoginRequiredMessage);
             }
 
             var cart = await _context.Carts
@@ -239,9 +233,7 @@ namespace WebApp.Api.Services.Implementations
             var userId = _currentUserService.UserId;
             if (string.IsNullOrEmpty(userId))
             {
-                var guestItems = GetOrCreateGuestCart("guest");
-                guestItems.Clear();
-                return ApiResponse<bool>.SuccessResult(true, "Đã làm trống giỏ hàng.");
+                return ApiResponse<bool>.FailureResult(LoginRequiredMessage);
             }
 
             var cart = await _context.Carts
@@ -256,19 +248,6 @@ namespace WebApp.Api.Services.Implementations
             }
 
             return ApiResponse<bool>.SuccessResult(true, "Đã làm trống giỏ hàng.");
-        }
-
-        private static List<CartItemDto> GetOrCreateGuestCart(string key)
-        {
-            lock (_guestCarts)
-            {
-                if (!_guestCarts.TryGetValue(key, out var list))
-                {
-                    list = new List<CartItemDto>();
-                    _guestCarts[key] = list;
-                }
-                return list;
-            }
         }
     }
 }
