@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using System.Text;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using FluentValidation;
@@ -18,11 +19,11 @@ using WebApp.Api.Services.Implementations;
 using WebApp.Api.Services.Interfaces;
 using WebApp.Api.Utilities;
 using WebApp.Shared;
+using WebApp.Shared.Constants;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Tránh việc gọi Attribute [Authorize] lên các Controller
-// Lưu ý: cần [AllowAnonymous] cho các endpoint mà không cần đăng nhập
+// Fallback an toàn nếu quên đặt [Authorized] cho các endpoint
 builder.Services.AddAuthorizationBuilder()
     .SetFallbackPolicy(new AuthorizationPolicyBuilder()
         .RequireAuthenticatedUser()
@@ -90,7 +91,7 @@ if (!keysDir.Exists)
 
 var dataProtection = builder.Services.AddDataProtection()
         .PersistKeysToFileSystem(keysDir)
-        .SetApplicationName("SharedCookieWebBanSach");
+        .SetApplicationName(AuthConstants.DataProtectionAppName);
         
 if (OperatingSystem.IsWindows())
 {
@@ -103,13 +104,14 @@ builder.Services.AddAntiforgery(options =>
     options.HeaderName = "RequestVerificationToken";
 });
 
+// Cookie xác thực khu vực khách hàng (Identity mặc định). Tên cookie lấy từ hằng số dùng chung.
 builder.Services.ConfigureApplicationCookie(options =>
 {
-    options.Cookie.Name = ".WebBanSach.Auth";
+    options.Cookie.Name = AuthConstants.CustomerCookieName;
     options.Cookie.HttpOnly = true;
     options.Cookie.SameSite = SameSiteMode.Lax;
     options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
-    // Dùng chung cookie cho mọi path (WebApp.Customer/WebApp.Admin đọc lại cookie này)
+    // Dùng chung cookie cho mọi path (WebApp.Customer đọc lại cookie này)
     options.Cookie.Path = "/";
 
     options.ExpireTimeSpan = TimeSpan.FromDays(7);
@@ -127,23 +129,8 @@ builder.Services.ConfigureApplicationCookie(options =>
         return Task.CompletedTask;
     };
 
-    options.Events.OnValidatePrincipal = async context =>
-    {
-        var user = context.Principal?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-
-        if (!string.IsNullOrEmpty(user))
-        {
-            var userManager = context.HttpContext.RequestServices.GetRequiredService<UserManager<User>>();
-            var dbUser = await userManager.FindByIdAsync(user);
-
-            // Kiểm tra SecurityStamp - nếu không khớp = cookie bị thay đổi/hết hạn
-            var securityStamp = context.Principal?.FindFirst("AspNet.Identity.SecurityStamp")?.Value;
-            if (dbUser == null || dbUser.SecurityStamp != securityStamp)
-            {
-                context.RejectPrincipal(); // ← Xóa cache, reject cookie cũ
-            }
-        }
-    };
+    // Kiểm tra user còn tồn tại, còn Active và SecurityStamp khớp
+    options.Events.OnValidatePrincipal = ValidateCookiePrincipalAsync;
 });
 
 builder.Services.Configure<MailSettings>(builder.Configuration.GetSection("MailSettings"));
@@ -187,9 +174,55 @@ builder.Services.AddAuthentication(options =>
             return JwtBearerDefaults.AuthenticationScheme;
         }
 
-        // 3. Mặc định dùng Cookie Authentication cho Blazor
+        // 3. Các đường dẫn quản trị dùng scheme Cookie Admin riêng
+        var path = context.Request.Path;
+        if (path.StartsWithSegments("/api/management") ||
+            path.StartsWithSegments("/api/admin") ||
+            path.Value?.StartsWith("/api/auth/admin-", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            return AuthConstants.AdminScheme;
+        }
+
+        // 4. SignalR hub: nếu chỉ có cookie Admin thì xác thực bằng scheme Admin
+        if (path.StartsWithSegments("/hubs"))
+        {
+            var hasAdminCookie = context.Request.Cookies.ContainsKey(AuthConstants.AdminCookieName);
+            var hasCustomerCookie = context.Request.Cookies.ContainsKey(AuthConstants.CustomerCookieName);
+            if (hasAdminCookie && !hasCustomerCookie)
+            {
+                return AuthConstants.AdminScheme;
+            }
+        }
+
+        // 5. Mặc định dùng Cookie Authentication khách hàng cho Blazor
         return IdentityConstants.ApplicationScheme;
     };
+})
+// Scheme Cookie riêng cho Admin: cookie tách biệt để không dùng lẫn phiên Customer/Admin
+.AddCookie(AuthConstants.AdminScheme, options =>
+{
+    options.Cookie.Name = AuthConstants.AdminCookieName;
+    options.Cookie.HttpOnly = true;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+    options.Cookie.Path = "/";
+
+    options.ExpireTimeSpan = TimeSpan.FromDays(7);
+    options.SlidingExpiration = true;
+
+    // Trả về mã 403/401 thay vì Redirect
+    options.Events.OnRedirectToLogin = context =>
+    {
+        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        return Task.CompletedTask;
+    };
+    options.Events.OnRedirectToAccessDenied = context =>
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return Task.CompletedTask;
+    };
+
+    options.Events.OnValidatePrincipal = ValidateCookiePrincipalAsync;
 })
 .AddJwtBearer(options =>
 {
@@ -330,3 +363,28 @@ app.MapHub<UpdateBroadcastHub>("/hubs/updates");
 app.MapRevalidateStateEndpoints();// Thêm định tuyến cho việc kiểm tra trạng thái xác thực theo chu kỳ
 
 app.Run();
+
+// Chỉ chấp nhận principal khi user còn tồn tại trong DB, đang Active và SecurityStamp khớp cookie.
+// Nếu không đạt → RejectPrincipal để cookie cũ bị bỏ (thay đổi mật khẩu/khóa tài khoản có hiệu lực ngay).
+static async Task ValidateCookiePrincipalAsync(CookieValidatePrincipalContext context)
+{
+    var userId = context.Principal?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+    var securityStamp = context.Principal?.FindFirst("AspNet.Identity.SecurityStamp")?.Value;
+
+    // Thiếu định danh hoặc stamp rỗng → không thể xác thực phiên
+    if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(securityStamp))
+    {
+        context.RejectPrincipal();
+        return;
+    }
+
+    var userManager = context.HttpContext.RequestServices.GetRequiredService<UserManager<User>>();
+    var dbUser = await userManager.FindByIdAsync(userId);
+
+    if (dbUser == null || !dbUser.IsActive ||
+        string.IsNullOrEmpty(dbUser.SecurityStamp) ||
+        !string.Equals(dbUser.SecurityStamp, securityStamp, StringComparison.Ordinal))
+    {
+        context.RejectPrincipal();
+    }
+}
