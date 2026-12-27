@@ -80,6 +80,17 @@ namespace WebApp.Api.Services.Implementations
             return Convert.ToBase64String(randomBytes);
         }
 
+        /// <summary>
+        /// Băm Refresh Token thô bằng SHA-256 (hex) trước khi lưu DB/so khớp.
+        /// Chỉ client giữ giá trị thô; DB chỉ giữ hash để giảm thiệt hại khi lộ dữ liệu.
+        /// </summary>
+        public static string HashToken(string rawToken)
+        {
+            if (string.IsNullOrEmpty(rawToken)) return string.Empty;
+            var hashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(rawToken));
+            return Convert.ToHexString(hashBytes);
+        }
+
         public ClaimsPrincipal? GetPrincipalFromExpiredToken(string token)
         {
             if (string.IsNullOrWhiteSpace(token))

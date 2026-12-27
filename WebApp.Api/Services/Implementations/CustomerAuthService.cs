@@ -96,6 +96,9 @@ namespace WebApp.Api.Services.Implementations
             // Lấy role của user hiện tại và lưu vào cookie
             var roles = (await _userManager.GetRolesAsync(user)).ToList();
 
+            // Đảm bảo SecurityStamp không rỗng trước khi ghi vào cookie
+            await EnsureSecurityStampAsync(user);
+
             // Đọc các claims và thêm cookie được mã hóa vào Header Set-Cookie
             await WriteAuthCookieAsync(user, roles);
 
@@ -169,6 +172,9 @@ namespace WebApp.Api.Services.Implementations
 
             var roles = (await _userManager.GetRolesAsync(user)).ToList();
 
+            // Đảm bảo SecurityStamp có giá trị để ghi vào Access Token
+            await EnsureSecurityStampAsync(user);
+
             // Sinh Access Token và Refresh Token
             var (accessToken, jwtId, expiresAt) = _jwtTokenService.GenerateAccessToken(user, roles, clientId: "android-app");
             var refreshTokenValue = _jwtTokenService.GenerateRefreshToken();
@@ -176,7 +182,7 @@ namespace WebApp.Api.Services.Implementations
 
             var refreshTokenEntity = RefreshToken.Create(
                 userId: user.Id,
-                token: refreshTokenValue,
+                token: JwtTokenService.HashToken(refreshTokenValue),
                 jwtId: jwtId,
                 expiresAt: refreshTokenExpiry,
                 deviceInfo: deviceInfo
@@ -249,6 +255,9 @@ namespace WebApp.Api.Services.Implementations
 
             var roles = (await _userManager.GetRolesAsync(newUser)).ToList();
 
+            // Đảm bảo SecurityStamp không rỗng cho cả cookie (web) và Access Token (mobile)
+            await EnsureSecurityStampAsync(newUser);
+
             if (isMobile)
             {
                 var (accessToken, jwtId, expiresAt) = _jwtTokenService.GenerateAccessToken(newUser, roles, clientId: "android-app");
@@ -257,7 +266,7 @@ namespace WebApp.Api.Services.Implementations
 
                 var refreshTokenEntity = RefreshToken.Create(
                     userId: newUser.Id,
-                    token: refreshTokenValue,
+                    token: JwtTokenService.HashToken(refreshTokenValue),
                     jwtId: jwtId,
                     expiresAt: refreshTokenExpiry,
                     deviceInfo: deviceInfo
@@ -318,12 +327,26 @@ namespace WebApp.Api.Services.Implementations
                 return ApiResponse<AuthResponseDto>.FailureResult("Token thiếu thông tin định danh.");
             }
 
+            // Tra cứu bằng hash SHA-256 của Refresh Token thô (DB không lưu plaintext)
+            var refreshTokenHash = JwtTokenService.HashToken(dto.RefreshToken);
             var storedToken = await _dbContext.RefreshTokens
-                .FirstOrDefaultAsync(rt => rt.Token == dto.RefreshToken);
+                .FirstOrDefaultAsync(rt => rt.Token == refreshTokenHash);
 
             if (storedToken == null)
             {
                 return ApiResponse<AuthResponseDto>.FailureResult("Refresh Token không tồn tại.");
+            }
+
+            // Token Reuse Detection: token đã thu hồi mà bị dùng lại → thu hồi toàn bộ
+            // RefreshToken chưa thu hồi của user để cắt chuỗi tấn công
+            if (storedToken.IsRevoked)
+            {
+                var revokedAt = DateTime.UtcNow;
+                await _dbContext.RefreshTokens
+                    .Where(rt => rt.UserId == storedToken.UserId && rt.RevokedAt == null)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(rt => rt.RevokedAt, revokedAt));
+
+                return ApiResponse<AuthResponseDto>.FailureResult("Refresh Token đã bị thu hồi. Vui lòng đăng nhập lại.");
             }
 
             if (storedToken.UserId != userId)
@@ -334,11 +357,6 @@ namespace WebApp.Api.Services.Implementations
             if (storedToken.JwtId != jwtId)
             {
                 return ApiResponse<AuthResponseDto>.FailureResult("Refresh Token không khớp với Access Token.");
-            }
-
-            if (storedToken.IsRevoked)
-            {
-                return ApiResponse<AuthResponseDto>.FailureResult("Refresh Token đã bị thu hồi.");
             }
 
             if (storedToken.IsExpired)
@@ -352,8 +370,11 @@ namespace WebApp.Api.Services.Implementations
                 return ApiResponse<AuthResponseDto>.FailureResult("Tài khoản người dùng không hợp lệ hoặc đã bị khóa.");
             }
 
+            // Bắt buộc claim SecurityStamp không rỗng và phải khớp DB
             var tokenSecurityStamp = principal.FindFirstValue("AspNet.Identity.SecurityStamp");
-            if (!string.IsNullOrEmpty(tokenSecurityStamp) && tokenSecurityStamp != user.SecurityStamp)
+            if (string.IsNullOrWhiteSpace(tokenSecurityStamp) ||
+                string.IsNullOrWhiteSpace(user.SecurityStamp) ||
+                !string.Equals(tokenSecurityStamp, user.SecurityStamp, StringComparison.Ordinal))
             {
                 return ApiResponse<AuthResponseDto>.FailureResult("Phiên đăng nhập đã hết hiệu lực do tài khoản có thay đổi bảo mật.");
             }
@@ -364,11 +385,12 @@ namespace WebApp.Api.Services.Implementations
             var newRefreshTokenValue = _jwtTokenService.GenerateRefreshToken();
             var newRefreshTokenExpiry = DateTime.UtcNow.AddDays(14);
 
-            storedToken.Revoke(replacedByToken: newRefreshTokenValue);
+            // Lưu hash token mới vào cột ReplacedByToken
+            storedToken.Revoke(replacedByToken: JwtTokenService.HashToken(newRefreshTokenValue));
 
             var newRefreshTokenEntity = RefreshToken.Create(
                 userId: user.Id,
-                token: newRefreshTokenValue,
+                token: JwtTokenService.HashToken(newRefreshTokenValue),
                 jwtId: newJwtId,
                 expiresAt: newRefreshTokenExpiry,
                 deviceInfo: deviceInfo ?? storedToken.DeviceInfo
@@ -397,8 +419,9 @@ namespace WebApp.Api.Services.Implementations
 
         public async Task<ApiResponse<bool>> RevokeTokenAsync(string refreshToken, string userId)
         {
+            var refreshTokenHash = JwtTokenService.HashToken(refreshToken);
             var storedToken = await _dbContext.RefreshTokens
-                .FirstOrDefaultAsync(rt => rt.Token == refreshToken && rt.UserId == userId);
+                .FirstOrDefaultAsync(rt => rt.Token == refreshTokenHash && rt.UserId == userId);
 
             if (storedToken == null)
             {
@@ -537,7 +560,22 @@ namespace WebApp.Api.Services.Implementations
 
             await _userManager.UpdateSecurityStampAsync(user);
 
+            // Thu hồi toàn bộ RefreshToken chưa thu hồi của user sau khi đổi mật khẩu
+            var revokedAt = DateTime.UtcNow;
+            await _dbContext.RefreshTokens
+                .Where(rt => rt.UserId == userId && rt.RevokedAt == null)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(rt => rt.RevokedAt, revokedAt));
+
             return ApiResponse<bool>.SuccessResult(true, "Đổi mật khẩu thành công!");
+        }
+
+        // Sinh SecurityStamp nếu user chưa có, để claim trong cookie/token không bao giờ rỗng
+        private async Task EnsureSecurityStampAsync(User user)
+        {
+            if (string.IsNullOrWhiteSpace(user.SecurityStamp))
+            {
+                await _userManager.UpdateSecurityStampAsync(user);
+            }
         }
 
         private async Task WriteAuthCookieAsync(User user, List<string> roles)
