@@ -27,8 +27,9 @@ namespace WebApp.Shared.Validations.Customer.Auth
                 .NotEmpty().WithMessage("Vui lòng xác nhận mật khẩu")
                 .Equal(x => x.Password).WithMessage("Mật khẩu xác nhận không khớp");
 
-            RuleFor(x => x.OtpCode)
-                .NotEmpty().WithMessage("Vui lòng nhập mã OTP");
+            // TODO: Tạm tắt rule bắt buộc OTP; bật lại khi hoàn thiện luồng xác thực OTP
+            // RuleFor(x => x.OtpCode)
+            //     .NotEmpty().WithMessage("Vui lòng nhập mã OTP");
         }
     }
 }

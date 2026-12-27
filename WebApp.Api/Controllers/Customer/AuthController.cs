@@ -92,21 +92,16 @@ namespace WebApp.Api.Controllers.Customer
         [AllowAnonymous]
         public async Task<ActionResult<ApiResponse<AuthResponseDto>>> Register([FromBody] RegisterDto dto)
         {
-            // Kiểm tra xem request đến từ Mobile hay Web (dựa vào header User-Agent hoặc việc có Bearer request)
-            var authHeader = Request.Headers.Authorization.ToString();
-            var isMobile = Request.Headers.UserAgent.ToString().Contains("okhttp", StringComparison.OrdinalIgnoreCase) ||
-                           Request.Headers.UserAgent.ToString().Contains("android", StringComparison.OrdinalIgnoreCase) ||
-                           string.IsNullOrWhiteSpace(dto.OtpCode);
+            // Chỉ nhận diện mobile qua User-Agent okhttp/android, không dựa vào OtpCode rỗng để tránh bypass
+            var userAgent = Request.Headers.UserAgent.ToString();
+            var isMobile = userAgent.Contains("okhttp", StringComparison.OrdinalIgnoreCase) ||
+                           userAgent.Contains("android", StringComparison.OrdinalIgnoreCase);
 
-            // Bỏ qua lỗi bắt buộc OtpCode nếu là mobile request
+            // Chạy validator đầy đủ, không bỏ qua bất kỳ property nào
             var validationResult = await _registerValidator.ValidateAsync(dto);
-            var errors = validationResult.Errors
-                .Where(e => !isMobile || e.PropertyName != nameof(dto.OtpCode))
-                .Select(e => e.ErrorMessage)
-                .ToList();
-
-            if (errors.Any())
+            if (!validationResult.IsValid)
             {
+                var errors = validationResult.Errors.Select(e => e.ErrorMessage).ToList();
                 return BadRequest(ApiResponse<AuthResponseDto>.FailureResult("Dữ liệu không hợp lệ.", errors));
             }
 
@@ -170,6 +165,7 @@ namespace WebApp.Api.Controllers.Customer
         /// Lấy thông tin tài khoản hiện tại (hỗ trợ cả Cookie và JWT Bearer)
         /// </summary>
         [HttpGet("me")]
+        [Authorize]
         public async Task<ActionResult<ApiResponse<AuthResponseDto>>> GetCurrentUser()
         {
             if (!User.Identity?.IsAuthenticated ?? true)

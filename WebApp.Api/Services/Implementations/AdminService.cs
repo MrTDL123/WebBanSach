@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using WebApp.Api.Data;
 using WebApp.Api.Entities;
 using WebApp.Api.Services.Interfaces;
+using WebApp.Shared.Constants;
 using WebApp.Shared.Dtos.Common;
 using WebApp.Shared.Dtos.Management.Admin;
 
@@ -10,6 +11,9 @@ namespace WebApp.Api.Services.Implementations
 {
     public class AdminService : IAdminService
     {
+        // Chỉ cho phép gán các role quản trị đã định nghĩa, không cho phép tạo role tùy ý
+        private static readonly string[] AllowedStaffRoles = [AppRoles.Admin, AppRoles.ContentManager, AppRoles.Staff];
+
         private readonly UserManager<User> _userManager;
         private readonly RoleManager<Role> _roleManager;
         private readonly AppDbContext _context;
@@ -17,11 +21,28 @@ namespace WebApp.Api.Services.Implementations
         public AdminService(
             UserManager<User> userManager,
             RoleManager<Role> roleManager,
-            AppDbContext context)
+            AppDbContext context,
+            ILogger<AdminService> logger)
         {
             _userManager = userManager;
             _roleManager = roleManager;
             _context = context;
+        }
+
+        private static string? NormalizeStaffRole(string? role)
+        {
+            if (string.IsNullOrWhiteSpace(role)) return null;
+            var trimmed = role.Trim();
+            return AllowedStaffRoles.FirstOrDefault(r => string.Equals(r, trimmed, StringComparison.OrdinalIgnoreCase));
+        }
+
+        // Thu hồi toàn bộ RefreshToken còn hiệu lực của user (dùng ExecuteUpdate để tránh nạp entity)
+        private async Task RevokeActiveRefreshTokensAsync(string userId)
+        {
+            var now = DateTime.UtcNow;
+            await _context.RefreshTokens
+                .Where(t => t.UserId == userId && t.RevokedAt == null && t.ExpiresAt > now)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.RevokedAt, now));
         }
 
         public async Task<ApiResponse<PagedResultDto<UserListItemDto>>> GetCustomersPagedAsync(UserFilterDto filter)
@@ -64,17 +85,18 @@ namespace WebApp.Api.Services.Implementations
                     query = query.Where(u => u.IsActive == filter.IsActive.Value);
                 }
 
-                var totalCount = await query.CountAsync();
-                var customerOrders = await _context.Orders
-                    .Where(c => customerUserIds.Contains(c.UserId))
-                    .GroupBy(c => c.UserId)
-                    .Select(g => new { UserId = g.Key, TotalOrders = g.Count() })
-                    .ToListAsync();
+                // Chặn tham số phân trang bất thường từ client
+                var pageIndex = Math.Max(1, filter.PageIndex);
+                var pageSize = Math.Clamp(filter.PageSize, 1, 100);
 
+                var totalCount = await query.CountAsync();
+
+                // Phân trang lấy danh sách user trước
                 var items = await query
                     .OrderByDescending(u => u.CreatedAt)
-                    .Skip((filter.PageIndex - 1) * filter.PageSize)
-                    .Take(filter.PageSize)
+                    .ThenByDescending(u => u.Id)
+                    .Skip((pageIndex - 1) * pageSize)
+                    .Take(pageSize)
                     .Select(u => new UserListItemDto
                     {
                         UserId = u.Id,
@@ -82,26 +104,41 @@ namespace WebApp.Api.Services.Implementations
                         Email = u.Email ?? string.Empty,
                         PhoneNumber = u.PhoneNumber ?? "",
                         IsActive = u.IsActive,
-                        CreatedAt = u.CreatedAt,
-                        // Lấy tổng số đơn hàng của khách hàng từ danh sách customerOrders
-                        // Vẫn chưa test, có thể lỗi khi chạy chương trình.
-                        TotalOrders = customerOrders.Any(co => co.UserId == u.Id) ? customerOrders.First(co => co.UserId == u.Id).TotalOrders : 0
+                        CreatedAt = u.CreatedAt
                     })
                     .ToListAsync();
+
+                // Code cũ của TIẾN NGU tìm toàn bộ Orders thay vì chỉ lấy orders của khách hàng trong phân trang đang load
+                // Chỉ cần đếm đơn hàng cho các user trong trang hiện tại 
+                var pageUserIds = items.Select(i => i.UserId).ToList();
+                if (pageUserIds.Count > 0)
+                {
+                    var ordersByUser = await _context.Orders
+                        .AsNoTracking()
+                        .Where(o => pageUserIds.Contains(o.UserId))
+                        .GroupBy(o => o.UserId)
+                        .Select(g => new { UserId = g.Key, TotalOrders = g.Count() })
+                        .ToDictionaryAsync(x => x.UserId, x => x.TotalOrders);
+
+                    foreach (var item in items)
+                    {
+                        item.TotalOrders = ordersByUser.TryGetValue(item.UserId, out var totalOrders) ? totalOrders : 0;
+                    }
+                }
 
                 var result = new PagedResultDto<UserListItemDto>
                 {
                     Items = items,
                     TotalCount = totalCount,
-                    PageIndex = filter.PageIndex,
-                    PageSize = filter.PageSize
+                    PageIndex = pageIndex,
+                    PageSize = pageSize
                 };
 
                 return ApiResponse<PagedResultDto<UserListItemDto>>.SuccessResult(result);
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<PagedResultDto<UserListItemDto>>.FailureResult($"Lỗi lấy danh sách khách hàng: {ex.Message}");
+                return ApiResponse<PagedResultDto<UserListItemDto>>.FailureResult("Lỗi lấy danh sách khách hàng. Vui lòng thử lại sau.");
             }
         }
 
@@ -142,9 +179,9 @@ namespace WebApp.Api.Services.Implementations
 
                 return ApiResponse<List<UserListItemDto>>.SuccessResult(staffList);
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<List<UserListItemDto>>.FailureResult($"Lỗi lấy danh sách nhân viên: {ex.Message}");
+                return ApiResponse<List<UserListItemDto>>.FailureResult("Lỗi lấy danh sách nhân viên. Vui lòng thử lại sau.");
             }
         }
 
@@ -152,6 +189,18 @@ namespace WebApp.Api.Services.Implementations
         {
             try
             {
+                // Chỉ chấp nhận role quản trị hợp lệ, không tự tạo role mới từ dữ liệu client
+                var role = NormalizeStaffRole(dto.Role);
+                if (role == null)
+                {
+                    return ApiResponse<bool>.FailureResult("Vai trò không hợp lệ.");
+                }
+
+                if (!await _roleManager.RoleExistsAsync(role))
+                {
+                    return ApiResponse<bool>.FailureResult("Vai trò không hợp lệ.");
+                }
+
                 var existingUser = await _userManager.FindByEmailAsync(dto.Email!);
                 if (existingUser != null)
                 {
@@ -167,17 +216,17 @@ namespace WebApp.Api.Services.Implementations
                     return ApiResponse<bool>.FailureResult($"Không thể tạo tài khoản: {errors}");
                 }
 
-                if (!await _roleManager.RoleExistsAsync(dto.Role!))
+                var addRoleResult = await _userManager.AddToRoleAsync(user, role);
+                if (!addRoleResult.Succeeded)
                 {
-                    await _roleManager.CreateAsync(new Role { Name = dto.Role! });
+                    return ApiResponse<bool>.FailureResult("Không thể gán vai trò cho nhân viên.");
                 }
 
-                await _userManager.AddToRoleAsync(user, dto.Role!);
                 return ApiResponse<bool>.SuccessResult(true, "Tạo nhân viên thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi tạo nhân viên: {ex.Message}");
+                return ApiResponse<bool>.FailureResult("Lỗi khi tạo nhân viên. Vui lòng thử lại sau.");
             }
         }
 
@@ -185,6 +234,18 @@ namespace WebApp.Api.Services.Implementations
         {
             try
             {
+                // Chỉ chấp nhận role quản trị hợp lệ; kiểm tra trước khi gỡ role cũ
+                var role = NormalizeStaffRole(dto.Role);
+                if (role == null)
+                {
+                    return ApiResponse<bool>.FailureResult("Vai trò không hợp lệ.");
+                }
+
+                if (!await _roleManager.RoleExistsAsync(role))
+                {
+                    return ApiResponse<bool>.FailureResult("Vai trò không hợp lệ.");
+                }
+
                 var user = await _userManager.FindByIdAsync(dto.UserId!);
                 if (user == null)
                 {
@@ -192,19 +253,28 @@ namespace WebApp.Api.Services.Implementations
                 }
 
                 var currentRoles = await _userManager.GetRolesAsync(user);
-                await _userManager.RemoveFromRolesAsync(user, currentRoles);
-
-                if (!await _roleManager.RoleExistsAsync(dto.Role!))
+                // Luôn xóa role cũ khi add Role, tránh trùng lặp
+                var removeResult = await _userManager.RemoveFromRolesAsync(user, currentRoles);
+                if (!removeResult.Succeeded)
                 {
-                    await _roleManager.CreateAsync(new Role { Name = dto.Role! });
+                    return ApiResponse<bool>.FailureResult("Không thể cập nhật vai trò.");
                 }
 
-                await _userManager.AddToRoleAsync(user, dto.Role!);
+                var addRoleResult = await _userManager.AddToRoleAsync(user, role);
+                if (!addRoleResult.Succeeded)
+                {
+                    return ApiResponse<bool>.FailureResult("Không thể cập nhật vai trò.");
+                }
+
+                // Đổi SecurityStamp để vô hiệu hóa cookie phiên cũ + thu hồi RefreshToken đang hoạt động
+                var stampResult = await _userManager.UpdateSecurityStampAsync(user);
+                await RevokeActiveRefreshTokensAsync(user.Id);
+
                 return ApiResponse<bool>.SuccessResult(true, "Cập nhật vai trò thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi cập nhật vai trò: {ex.Message}");
+                return ApiResponse<bool>.FailureResult("Lỗi khi cập nhật vai trò. Vui lòng thử lại sau.");
             }
         }
 
@@ -223,13 +293,20 @@ namespace WebApp.Api.Services.Implementations
                 //user.BannedAt = DateTime.UtcNow;
 
                 var result = await _userManager.UpdateAsync(user);
-                return result.Succeeded
-                    ? ApiResponse<bool>.SuccessResult(true, "Khóa tài khoản thành công.")
-                    : ApiResponse<bool>.FailureResult("Khóa tài khoản thất bại.");
+                if (!result.Succeeded)
+                {
+                    return ApiResponse<bool>.FailureResult("Khóa tài khoản thất bại.");
+                }
+
+                // Đổi SecurityStamp để vô hiệu hóa phiên cũ + thu hồi toàn bộ RefreshToken đang hoạt động
+                var stampResult = await _userManager.UpdateSecurityStampAsync(user);
+                await RevokeActiveRefreshTokensAsync(user.Id);
+
+                return ApiResponse<bool>.SuccessResult(true, "Khóa tài khoản thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi khóa tài khoản: {ex.Message}");
+                return ApiResponse<bool>.FailureResult("Lỗi khi khóa tài khoản. Vui lòng thử lại sau.");
             }
         }
 
@@ -248,13 +325,18 @@ namespace WebApp.Api.Services.Implementations
                 //user.BannedAt = null;
 
                 var result = await _userManager.UpdateAsync(user);
-                return result.Succeeded
-                    ? ApiResponse<bool>.SuccessResult(true, "Mở khóa tài khoản thành công.")
-                    : ApiResponse<bool>.FailureResult("Mở khóa tài khoản thất bại.");
+                if (!result.Succeeded)
+                {
+                    return ApiResponse<bool>.FailureResult("Mở khóa tài khoản thất bại.");
+                }
+
+                // Đổi SecurityStamp để vô hiệu hóa phiên/token cũ sau khi mở khóa
+                var stampResult = await _userManager.UpdateSecurityStampAsync(user);
+                return ApiResponse<bool>.SuccessResult(true, "Mở khóa tài khoản thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi mở khóa tài khoản: {ex.Message}");
+                return ApiResponse<bool>.FailureResult("Lỗi khi mở khóa tài khoản. Vui lòng thử lại sau.");
             }
         }
 
@@ -282,9 +364,9 @@ namespace WebApp.Api.Services.Implementations
 
                 return ApiResponse<UserListItemDto>.SuccessResult(dto);
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<UserListItemDto>.FailureResult($"Lỗi khi lấy chi tiết khách hàng: {ex.Message}");
+                return ApiResponse<UserListItemDto>.FailureResult("Lỗi khi lấy chi tiết khách hàng. Vui lòng thử lại sau.");
             }
         }
     }
