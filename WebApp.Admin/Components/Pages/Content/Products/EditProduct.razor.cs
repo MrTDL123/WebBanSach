@@ -1,7 +1,5 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Forms;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
 using WebApp.Shared.Dtos.Management.ContentAndMarketing;
 using WebApp.Admin.Utilities;
 

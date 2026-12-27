@@ -9,6 +9,7 @@ using System.Security.Claims;
 using WebApp.Api.Services.Interfaces;
 using WebApp.Shared.Dtos.Common;
 using WebApp.Shared.Dtos.Management.Auth;
+using WebApp.Shared.Constants;
 
 namespace WebApp.Api.Controllers.Admin
 {
@@ -22,7 +23,7 @@ namespace WebApp.Api.Controllers.Admin
         private readonly IValidator<AdminResetPasswordDto> _resetPasswordValidator;
         private readonly IValidator<AdminVerifyOtpDto> _verifyOtpValidator;
 
-        public AuthController(IAdminAuthService adminAuthService, IValidator<AdminLoginDto> loginValidator, IValidator<AdminForgotPasswordDto> forgotPasswordValidator, IValidator<AdminResetPasswordDto> resetPasswordValidator, IValidator<AdminVerifyOtpDto> verifyOtpValidator)
+        public AuthController(IAdminAuthService adminAuthService, IValidator<AdminLoginDto> loginValidator, IValidator<AdminForgotPasswordDto> forgotPasswordValidator, IValidator<AdminResetPasswordDto> resetPasswordValidator, IValidator<AdminVerifyOtpDto> verifyOtpValidator, ILogger<AuthController> logger)
         {
             _adminAuthService = adminAuthService;
             _loginValidator = loginValidator;
@@ -52,14 +53,15 @@ namespace WebApp.Api.Controllers.Admin
 
                 return Ok(response);
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return BadRequest(ApiResponse<AuthResponseDto>.FailureResult($"Lỗi Backend (500): {ex.Message} -> {ex.InnerException?.Message}"));
+                return StatusCode(StatusCodes.Status500InternalServerError,
+                    ApiResponse<AuthResponseDto>.FailureResult("Đã xảy ra lỗi hệ thống. Vui lòng thử lại sau."));
             }
         }
 
         [HttpGet("admin-me")]
-        [Authorize]
+        [Authorize(Roles = AppRoles.ManagementRoles)]
         public async Task<ActionResult<ApiResponse<AuthResponseDto>>> GetCurrentUser()
         {
             if (!User.Identity?.IsAuthenticated ?? true)

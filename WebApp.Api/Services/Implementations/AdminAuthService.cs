@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication;
 using WebApp.Api.Utilities;
+using WebApp.Shared.Constants;
 
 namespace WebApp.Api.Services.Implementations
 {
@@ -70,6 +71,19 @@ namespace WebApp.Api.Services.Implementations
                 return ApiResponse<AuthResponseDto>.FailureResult(warningMsg);
             }
 
+            // Bắt buộc user phải có ít nhất 1 role quản trị; nếu không thì từ chối
+            // với thông báo chung (không tiết lộ tài khoản tồn tại nhưng không có quyền vào cổng Admin)
+            var roles = (await _userManager.GetRolesAsync(user)).ToList();
+            var hasManagementRole = roles.Any(r =>
+                string.Equals(r, AppRoles.Admin, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(r, AppRoles.ContentManager, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(r, AppRoles.Staff, StringComparison.OrdinalIgnoreCase));
+
+            if (!hasManagementRole)
+            {
+                return ApiResponse<AuthResponseDto>.FailureResult("Tài khoản hoặc mật khẩu không chính xác.");
+            }
+
             // Đăng nhập thành công
             try
             {
@@ -80,9 +94,6 @@ namespace WebApp.Api.Services.Implementations
             {
                 return ApiResponse<AuthResponseDto>.FailureResult(ex.Message);
             }
-
-            // Lấy role của user hiện tại và lưu vào cookie
-            var roles = (await _userManager.GetRolesAsync(user)).ToList();
 
             var authResponse = new AuthResponseDto(
                 UserId: user.Id,
@@ -120,6 +131,7 @@ namespace WebApp.Api.Services.Implementations
             // Kiểm tra tồn tại người dùng theo email hoặc tên đăng nhập
             var user = await _userManager.Users
                 .FirstOrDefaultAsync(u => u.Email == dto.Email);
+            
             if (user == null || !user.IsActive)
             {
                 return ApiResponse<bool>.FailureResult("Email không tồn tại hoặc tài khoản đã bị vô hiệu hóa.");

@@ -4,12 +4,13 @@ using Microsoft.AspNetCore.Mvc;
 using WebApp.Api.Services.Interfaces;
 using WebApp.Shared.Dtos.Common;
 using WebApp.Shared.Dtos.Management.Common;
+using WebApp.Shared.Constants;
 
 namespace WebApp.Api.Controllers.Admin
 {
     [ApiController]
     [Route("api/management/[controller]")]
-    [Authorize]
+    [Authorize(Roles = AppRoles.ManagementRoles)]
     public class DashboardController : ControllerBase
     {
         private readonly IDashboardService _dashboardService;

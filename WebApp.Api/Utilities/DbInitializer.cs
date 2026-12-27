@@ -1,7 +1,10 @@
+using System.Security.Cryptography;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using WebApp.Api.Data;
 using WebApp.Api.Entities;
+using WebApp.Shared.Constants;
 
 namespace WebApp.Api.Utilities
 {
@@ -13,14 +16,21 @@ namespace WebApp.Api.Utilities
             var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var userManager = scope.ServiceProvider.GetRequiredService<UserManager<User>>();
             var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<Role>>();
+            var configuration = scope.ServiceProvider.GetRequiredService<IConfiguration>();
+            var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("DbInitializer");
 
-            // 1. Seed Roles nếu chưa có
-            string[] roles = ["Admin", "Customer", "Staff"];
+            // 1. Seed đủ 4 Roles từ AppRoles nếu chưa có
+            string[] roles = [AppRoles.Admin, AppRoles.ContentManager, AppRoles.Staff, AppRoles.Customer];
             foreach (var role in roles)
             {
                 if (!await roleManager.RoleExistsAsync(role))
                 {
-                    await roleManager.CreateAsync(new Role { Name = role, Description = $"Role {role}" });
+                    var roleRes = await roleManager.CreateAsync(new Role { Name = role, Description = $"Role {role}" });
+                    if (!roleRes.Succeeded)
+                    {
+                        logger.LogError("Seed role {Role} thất bại: {Errors}", role,
+                            string.Join("; ", roleRes.Errors.Select(e => $"{e.Code}: {e.Description}")));
+                    }
                 }
             }
 
@@ -40,11 +50,29 @@ namespace WebApp.Api.Utilities
                 newUser.PhoneNumberConfirmed = true;
                 newUser.UpdateProfile("Nguyễn Việt Tiến", "Gia Lai", new DateTime(2005, 12, 8));
 
-                var createRes = await userManager.CreateAsync(newUser, "12345");
-                if (createRes.Succeeded)
+                var adminPassword = "12345";
+
+                var createRes = await userManager.CreateAsync(newUser, adminPassword);
+                if (!createRes.Succeeded)
                 {
-                    await userManager.AddToRoleAsync(newUser, "Admin");
-                    await userManager.AddToRoleAsync(newUser, "Customer");
+                    logger.LogError("Seed tài khoản {Email} thất bại: {Errors}", defaultEmail,
+                        string.Join("; ", createRes.Errors.Select(e => $"{e.Code}: {e.Description}")));
+                }
+                else
+                {
+                    var adminRoleRes = await userManager.AddToRoleAsync(newUser, AppRoles.Admin);
+                    if (!adminRoleRes.Succeeded)
+                    {
+                        logger.LogError("Gán role {Role} cho {Email} thất bại: {Errors}", AppRoles.Admin, defaultEmail,
+                            string.Join("; ", adminRoleRes.Errors.Select(e => $"{e.Code}: {e.Description}")));
+                    }
+
+                    var customerRoleRes = await userManager.AddToRoleAsync(newUser, AppRoles.Customer);
+                    if (!customerRoleRes.Succeeded)
+                    {
+                        logger.LogError("Gán role {Role} cho {Email} thất bại: {Errors}", AppRoles.Customer, defaultEmail,
+                            string.Join("; ", customerRoleRes.Errors.Select(e => $"{e.Code}: {e.Description}")));
+                    }
                 }
             }
 
