@@ -35,7 +35,7 @@ namespace WebApp.Api.Services.Implementations
                 .AsNoTracking()
                 .FirstOrDefaultAsync(c => c.Code == cleanCode && c.IsActive);
 
-            if (coupon == null)
+            if (coupon == null || !coupon.IsActive)
             {
                 var failure = new VoucherApplyResultDto(false, "Mã giảm giá không tồn tại hoặc đã hết hiệu lực.", 0, dto.CurrentOrderAmount);
                 return ApiResponse<VoucherApplyResultDto>.SuccessResult(failure);
@@ -76,7 +76,6 @@ namespace WebApp.Api.Services.Implementations
             // 1. Kiểm tra giỏ hàng của User trong DB
             var cart = await _context.Carts
                 .Include(c => c.CartItems)
-                    .ThenInclude(ci => ci.Product)
                 .FirstOrDefaultAsync(c => c.UserId == userId);
 
             if (cart == null || !cart.CartItems.Any())
@@ -95,16 +94,15 @@ namespace WebApp.Api.Services.Implementations
                     .AsNoTracking()
                     .FirstOrDefaultAsync(a => a.AddressId == dto.SavedAddressId.Value && a.UserId == userId);
 
-                if (savedAddress != null)
+                // Không fallback im lặng: địa chỉ đã chọn phải tồn tại và thuộc đúng userId
+                if (savedAddress == null)
                 {
-                    receiverName = string.IsNullOrWhiteSpace(receiverName) ? savedAddress.ReceiverName : receiverName;
-                    receiverPhone = string.IsNullOrWhiteSpace(receiverPhone) ? savedAddress.ReceiverPhone : receiverPhone;
-                    shippingAddress = string.Join(", ", new[] { savedAddress.DetailAddress, savedAddress.Ward, savedAddress.District, savedAddress.Province }.Where(s => !string.IsNullOrWhiteSpace(s)));
+                    return ApiResponse<OrderDto>.FailureResult("Địa chỉ giao hàng đã chọn không hợp lệ.");
                 }
-                else
-                {
-                    shippingAddress = BuildShippingAddress(dto.DetailAddress, dto.Ward, dto.District, dto.Province);
-                }
+
+                receiverName = string.IsNullOrWhiteSpace(receiverName) ? savedAddress.ReceiverName : receiverName;
+                receiverPhone = string.IsNullOrWhiteSpace(receiverPhone) ? savedAddress.ReceiverPhone : receiverPhone;
+                shippingAddress = string.Join(", ", new[] { savedAddress.DetailAddress, savedAddress.Ward, savedAddress.District, savedAddress.Province }.Where(s => !string.IsNullOrWhiteSpace(s)));
             }
             else
             {
@@ -120,28 +118,50 @@ namespace WebApp.Api.Services.Implementations
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
-                // 3. Kiểm tra số lượng tồn kho và tính tiền SubTotal
+                // Nạp 1 lần danh sách sản phẩm trong giỏ (không query lại từng dòng)
+                var productIds = cart.CartItems.Select(ci => ci.ProductId).Distinct().ToList();
+                var products = await _context.Products
+                    .AsNoTracking()
+                    .Where(p => productIds.Contains(p.ProductId))
+                    .ToDictionaryAsync(p => p.ProductId);
+
+                // 3. Kiểm tra sản phẩm, trừ tồn kho nguyên tử và tính tiền SubTotal
                 decimal subTotal = 0;
                 var orderItemsToCreate = new List<OrderItem>();
                 var responseItems = new List<OrderItemDto>();
 
+                
                 foreach (var cartItem in cart.CartItems)
-                {
-                    var product = await _context.Products.FirstOrDefaultAsync(p => p.ProductId == cartItem.ProductId);
-                    if (product == null || !product.IsActive)
+                {   
+                    // Code cũ của Quỷ Donk 666 query từng product nên t sửa lại load luôn một lần ở phía trên
+                    if (!products.TryGetValue(cartItem.ProductId, out var product) || !product.IsActive)
                     {
                         await transaction.RollbackAsync();
-                        return ApiResponse<OrderDto>.FailureResult($"Sản phẩm '{cartItem.Product?.Title ?? cartItem.ProductId.ToString()}' không còn tồn tại hoặc đã ngừng bán.");
+                        return ApiResponse<OrderDto>.FailureResult($"Sản phẩm '{product?.Title ?? cartItem.ProductId.ToString()}' không còn tồn tại hoặc đã ngừng bán.");
                     }
 
-                    if (product.StockQuantity < cartItem.Quantity)
+                    // Trừ kho bằng 1 câu UPDATE có điều kiện: chỉ thành công khi còn đủ hàng và đang bán
+                    var affectedRows = await _context.Products
+                        .Where(p => p.ProductId == cartItem.ProductId && p.IsActive && p.StockQuantity >= cartItem.Quantity)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(
+                            p => p.StockQuantity,
+                            p => p.StockQuantity - cartItem.Quantity));
+
+                    if (affectedRows != 1)
                     {
+                        // Không đủ hàng hoặc sản phẩm vừa thay đổi trạng thái → lấy tồn kho mới nhất để báo rõ
                         await transaction.RollbackAsync();
-                        return ApiResponse<OrderDto>.FailureResult($"Sản phẩm '{product.Title}' chỉ còn lại {product.StockQuantity} cuốn trong kho, không đủ đáp ứng số lượng bạn đặt ({cartItem.Quantity}).");
-                    }
+                        var latestProduct = await _context.Products
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync(p => p.ProductId == cartItem.ProductId);
 
-                    // Trừ tồn kho sản phẩm
-                    product.StockQuantity -= cartItem.Quantity;
+                        if (latestProduct == null || !latestProduct.IsActive)
+                        {
+                            return ApiResponse<OrderDto>.FailureResult($"Sản phẩm '{product.Title}' không còn tồn tại hoặc đã ngừng bán.");
+                        }
+
+                        return ApiResponse<OrderDto>.FailureResult($"Sản phẩm '{latestProduct.Title}' chỉ còn lại {latestProduct.StockQuantity} cuốn trong kho, không đủ đáp ứng số lượng bạn đặt ({cartItem.Quantity}).");
+                    }
 
                     // Tính đơn giá sau chiết khấu (nếu có)
                     var unitPrice = product.Price * (1 - product.DiscountPercent / 100m);
@@ -169,18 +189,57 @@ namespace WebApp.Api.Services.Implementations
 
                 if (!string.IsNullOrWhiteSpace(dto.CouponCode))
                 {
-                    var voucherResult = await ApplyVoucherAsync(new ApplyVoucherDto(dto.CouponCode, subTotal));
-                    if (voucherResult.Success && voucherResult.Data != null && voucherResult.Data.IsValid)
-                    {
-                        discountAmount = voucherResult.Data.DiscountAmount;
+                    // Code cũ của Tiến sử dụng hàm ApplyVoucherAsync nhưng ku em quên rằng trong hàm đó không có Roll Back Transaction nên rất nguy hiểm
+                    // Vẫn giữ logic hàm ApplyVoucherAsync nhưng các điều kiện Fail thì Rollback Transaction
+                    var couponCode = dto.CouponCode.Trim().ToUpperInvariant();
+                    var now = DateTime.UtcNow;
+                    var coupon = await _context.Coupons
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(c => c.Code == couponCode);
 
-                        // Tăng TimesUsed của coupon
-                        var coupon = await _context.Coupons.FirstOrDefaultAsync(c => c.Code == dto.CouponCode.Trim().ToUpperInvariant());
-                        if (coupon != null)
-                        {
-                            coupon.TimesUsed += 1;
-                        }
+                    if (coupon == null || !coupon.IsActive)
+                    {
+                        await transaction.RollbackAsync();
+                        return ApiResponse<OrderDto>.FailureResult("Mã giảm giá không tồn tại hoặc đã hết hiệu lực.");
                     }
+
+                    if (now < coupon.StartDate || now > coupon.EndDate)
+                    {
+                        await transaction.RollbackAsync();
+                        return ApiResponse<OrderDto>.FailureResult("Mã giảm giá chưa đến ngày áp dụng hoặc đã hết hạn.");
+                    }
+
+                    if (coupon.UsageLimit > 0 && coupon.TimesUsed >= coupon.UsageLimit)
+                    {
+                        await transaction.RollbackAsync();
+                        return ApiResponse<OrderDto>.FailureResult("Mã giảm giá đã đạt số lượt sử dụng tối đa.");
+                    }
+
+                    if (subTotal < coupon.MinOrderAmount)
+                    {
+                        await transaction.RollbackAsync();
+                        return ApiResponse<OrderDto>.FailureResult($"Đơn hàng tối thiểu phải từ {coupon.MinOrderAmount:N0}đ để sử dụng mã này.");
+                    }
+
+                    // Tăng TimesUsed bằng UPDATE có điều kiện, chống dùng vượt UsageLimit khi nhiều đơn cùng lúc
+                    var couponUpdatedRows = await _context.Coupons
+                        .Where(c => c.Code == couponCode
+                            && (c.UsageLimit == 0 || c.TimesUsed < c.UsageLimit)
+                            && c.IsActive
+                            && c.StartDate <= now
+                            && c.EndDate >= now
+                            && subTotal >= c.MinOrderAmount)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(
+                            c => c.TimesUsed,
+                            c => c.TimesUsed + 1));
+
+                    if (couponUpdatedRows != 1)
+                    {
+                        await transaction.RollbackAsync();
+                        return ApiResponse<OrderDto>.FailureResult("Mã giảm giá không hợp lệ hoặc đã hết lượt sử dụng.");
+                    }
+
+                    discountAmount = Math.Min(coupon.DiscountAmount, subTotal);
                 }
 
                 decimal totalAmount = Math.Max(0, subTotal + shippingFee - discountAmount);
@@ -239,10 +298,10 @@ namespace WebApp.Api.Services.Implementations
 
                 return ApiResponse<OrderDto>.SuccessResult(orderDto, "Đặt hàng thành công!");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 await transaction.RollbackAsync();
-                return ApiResponse<OrderDto>.FailureResult($"Quá trình xử lý đặt hàng gặp sự cố: {ex.Message}");
+                return ApiResponse<OrderDto>.FailureResult("Quá trình xử lý đặt hàng gặp sự cố. Vui lòng thử lại sau.");
             }
         }
 
@@ -348,6 +407,7 @@ namespace WebApp.Api.Services.Implementations
         public async Task<ApiResponse<bool>> CancelOrderAsync(string userId, int orderId, string? cancelReason = null)
         {
             var order = await _context.Orders
+                .AsNoTracking()
                 .Include(o => o.OrderItems)
                 .FirstOrDefaultAsync(o => o.OrderId == orderId && o.UserId == userId);
 
@@ -362,32 +422,52 @@ namespace WebApp.Api.Services.Implementations
                 return ApiResponse<bool>.FailureResult("Đơn hàng đã được duyệt hoặc đang trong quá trình đóng gói/giao hàng, không thể tự hủy.");
             }
 
+            var reason = string.IsNullOrWhiteSpace(cancelReason) ? "Khách hàng yêu cầu hủy đơn." : cancelReason.Trim();
+            var updatedNotes = string.IsNullOrEmpty(order.Notes) ? $"[Lý do hủy]: {reason}" : $"{order.Notes}\n[Lý do hủy]: {reason}";
+
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
-                // Hoàn lại số lượng tồn kho StockQuantity cho từng sản phẩm
+                // Cập nhật trạng thái: chỉ 1 request thắng khi bấm hủy 2 lần.
+                // Điều kiện Status == Pending chống hoàn kho x2 nếu 2 request cùng lúc.
+                var statusUpdatedRows = await _context.Orders
+                    .Where(o => o.OrderId == orderId
+                        && o.UserId == userId
+                        && o.Status == (int)OrderStatus.Pending)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(o => o.Status, (int)OrderStatus.Cancelled)
+                        .SetProperty(o => o.Notes, updatedNotes));
+
+                if (statusUpdatedRows != 1)
+                {
+                    await transaction.RollbackAsync();
+                    return ApiResponse<bool>.FailureResult("Đơn hàng không còn ở trạng thái chờ duyệt hoặc đã được xử lý trước đó.");
+                }
+
+                // Hoàn lại số lượng tồn kho bằng ExecuteUpdateAsync (tránh query lại từng Product trong vòng lặp)
                 foreach (var item in order.OrderItems)
                 {
-                    var product = await _context.Products.FirstOrDefaultAsync(p => p.ProductId == item.ProductId);
-                    if (product != null)
+                    var restoredRows = await _context.Products
+                        .Where(p => p.ProductId == item.ProductId)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(
+                            p => p.StockQuantity,
+                            p => p.StockQuantity + item.Quantity));
+
+                    if (restoredRows != 1)
                     {
-                        product.StockQuantity += item.Quantity;
+                        await transaction.RollbackAsync();
+                        return ApiResponse<bool>.FailureResult("Không thể hoàn lại tồn kho. Vui lòng thử lại sau.");
                     }
                 }
 
-                order.Status = (int)OrderStatus.Cancelled;
-                var reason = string.IsNullOrWhiteSpace(cancelReason) ? "Khách hàng yêu cầu hủy đơn." : cancelReason.Trim();
-                order.Notes = string.IsNullOrEmpty(order.Notes) ? $"[Lý do hủy]: {reason}" : $"{order.Notes}\n[Lý do hủy]: {reason}";
-
-                await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
 
                 return ApiResponse<bool>.SuccessResult(true, "Hủy đơn hàng thành công và đã hoàn lại số lượng sản phẩm vào kho.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 await transaction.RollbackAsync();
-                return ApiResponse<bool>.FailureResult($"Hủy đơn hàng thất bại: {ex.Message}");
+                return ApiResponse<bool>.FailureResult("Hủy đơn hàng thất bại. Vui lòng thử lại sau.");
             }
         }
 
