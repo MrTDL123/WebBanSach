@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using System.Security.Claims;
 using WebApp.Api.Services.Interfaces;
 using WebApp.Shared.Dtos.Common;
@@ -44,6 +45,7 @@ namespace WebApp.Api.Controllers.Customer
         /// </summary>
         [HttpPost("customer-login")]
         [AllowAnonymous]
+        [EnableRateLimiting("AuthStrict")]
         public async Task<ActionResult<ApiResponse<AuthResponseDto>>> CustomerLogin([FromBody] CustomerLoginDto dto)
         {
             var validationResult = await _loginValidator.ValidateAsync(dto);
@@ -66,6 +68,7 @@ namespace WebApp.Api.Controllers.Customer
         /// </summary>
         [HttpPost("mobile-login")]
         [AllowAnonymous]
+        [EnableRateLimiting("AuthStrict")]
         public async Task<ActionResult<ApiResponse<AuthResponseDto>>> MobileLogin([FromBody] CustomerLoginDto dto)
         {
             var validationResult = await _loginValidator.ValidateAsync(dto);
@@ -90,6 +93,7 @@ namespace WebApp.Api.Controllers.Customer
         /// </summary>
         [HttpPost("register")]
         [AllowAnonymous]
+        [EnableRateLimiting("AuthStrict")]
         public async Task<ActionResult<ApiResponse<AuthResponseDto>>> Register([FromBody] RegisterDto dto)
         {
             // Chỉ nhận diện mobile qua User-Agent okhttp/android, không dựa vào OtpCode rỗng để tránh bypass
@@ -120,6 +124,7 @@ namespace WebApp.Api.Controllers.Customer
         /// </summary>
         [HttpPost("refresh-token")]
         [AllowAnonymous]
+        [EnableRateLimiting("AuthStrict")]
         public async Task<ActionResult<ApiResponse<AuthResponseDto>>> RefreshToken([FromBody] RefreshTokenRequestDto dto)
         {
             var validationResult = await _refreshTokenValidator.ValidateAsync(dto);

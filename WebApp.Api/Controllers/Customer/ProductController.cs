@@ -1,6 +1,7 @@
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.OutputCaching;
 using System.Collections.Generic;
 using System.Security.Claims;
 using System.Threading.Tasks;
@@ -28,6 +29,7 @@ namespace WebApp.Api.Controllers.Customer
 
         [HttpGet("home")]
         [AllowAnonymous]
+        [OutputCache(PolicyName = "CatalogPublic")]
         public async Task<ActionResult<ApiResponse<HomePageDataDto>>> GetHomePageData()
         {
             var result = await _productService.GetHomePageDataAsync();
@@ -36,6 +38,7 @@ namespace WebApp.Api.Controllers.Customer
 
         [HttpGet]
         [AllowAnonymous]
+        [OutputCache(PolicyName = "CatalogPublic")]
         public async Task<ActionResult<ApiResponse<PagedResult<ProductListItemDto>>>> GetProducts([FromQuery] ProductFilterDto filter)
         {
             var result = await _productService.GetProductsAsync(filter);
@@ -44,6 +47,7 @@ namespace WebApp.Api.Controllers.Customer
 
         [HttpGet("featured")]
         [AllowAnonymous]
+        [OutputCache(PolicyName = "CatalogPublic")]
         public async Task<ActionResult<ApiResponse<List<ProductListItemDto>>>> GetFeatured([FromQuery] int count = 8)
         {
             var result = await _productService.GetFeaturedProductsAsync(count);
@@ -52,6 +56,7 @@ namespace WebApp.Api.Controllers.Customer
 
         [HttpGet("{id:int}")]
         [AllowAnonymous]
+        [OutputCache(PolicyName = "CatalogPublic")]
         public async Task<ActionResult<ApiResponse<ProductDto>>> GetById(int id)
         {
             var result = await _productService.GetProductByIdAsync(id);
@@ -64,6 +69,7 @@ namespace WebApp.Api.Controllers.Customer
 
         [HttpGet("{id:int}/reviews")]
         [AllowAnonymous]
+        [OutputCache(PolicyName = "CatalogPublic")]
         public async Task<ActionResult<ApiResponse<PagedResult<ProductReviewDto>>>> GetReviews(
             int id,
             [FromQuery] int page = 1,

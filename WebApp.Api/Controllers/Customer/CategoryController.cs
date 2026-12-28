@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.OutputCaching;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using WebApp.Api.Services.Interfaces;
@@ -21,6 +22,7 @@ namespace WebApp.Api.Controllers.Customer
         }
 
         [HttpGet]
+        [OutputCache(PolicyName = "CategoriesPublic")]
         public async Task<ActionResult<ApiResponse<List<CategoryDto>>>> GetCategories()
         {
             var result = await _productService.GetCategoriesAsync();
@@ -28,6 +30,7 @@ namespace WebApp.Api.Controllers.Customer
         }
 
         [HttpGet("authors")]
+        [OutputCache(PolicyName = "CategoriesPublic")]
         public async Task<ActionResult<ApiResponse<List<AuthorDto>>>> GetAuthors()
         {
             var result = await _productService.GetAuthorsAsync();

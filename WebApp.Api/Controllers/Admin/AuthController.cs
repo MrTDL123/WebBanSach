@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using System.Security.Claims;
 using WebApp.Api.Services.Interfaces;
 using WebApp.Shared.Dtos.Common;
@@ -34,6 +35,7 @@ namespace WebApp.Api.Controllers.Admin
 
         [HttpPost("admin-login")]
         [AllowAnonymous]
+        [EnableRateLimiting("AuthStrict")]
         public async Task<ActionResult<ApiResponse<AuthResponseDto>>> LoginAdmin([FromBody] AdminLoginDto dto)
         {
             try
@@ -86,6 +88,7 @@ namespace WebApp.Api.Controllers.Admin
 
         [HttpPost("admin-forgot-password")]
         [AllowAnonymous]
+        [EnableRateLimiting("AuthStrict")]
         public async Task<ActionResult<ApiResponse<bool>>> ForgotPassword([FromBody] AdminForgotPasswordDto dto)
         {
             var validationResult = await _forgotPasswordValidator.ValidateAsync(dto);
@@ -126,6 +129,7 @@ namespace WebApp.Api.Controllers.Admin
 
         [HttpPost("admin-verify-otp")]
         [AllowAnonymous]
+        [EnableRateLimiting("AuthStrict")]
         public async Task<ActionResult<ApiResponse<bool>>> VerifyOtp([FromBody] AdminVerifyOtpDto dto)
         {
             var validationResult = await _verifyOtpValidator.ValidateAsync(dto);

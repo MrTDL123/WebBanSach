@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using System.Text;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
@@ -9,6 +10,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpLogging;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Scalar.AspNetCore;
 using WebApp.Api.Data;
@@ -325,6 +327,50 @@ builder.Services.AddHttpLogging(logging =>
 });
 
 
+// Chuẩn hóa lỗi theo ProblemDetails (RFC 9457) để không lộ stack trace/ex.Message ở non-dev
+builder.Services.AddProblemDetails();
+
+// OutputCache cho dữ liệu catalog/categories công khai (GET AllowAnonymous)
+const string CatalogPublicPolicy = "CatalogPublic";
+const string CategoriesPublicPolicy = "CategoriesPublic";
+builder.Services.AddOutputCache(options =>
+{
+    options.AddPolicy(CatalogPublicPolicy, policy => policy
+        .Expire(TimeSpan.FromSeconds(60))
+        .Tag("catalog"));
+    options.AddPolicy(CategoriesPublicPolicy, policy => policy
+        .Expire(TimeSpan.FromMinutes(5))
+        .Tag("categories"));
+});
+
+// Rate limit chống brute-force/email bombing cho nhóm endpoint xác thực: 15 req/phút theo IP
+const string AuthStrictPolicy = "AuthStrict";
+builder.Services.AddRateLimiter(options =>
+{
+    options.AddPolicy(AuthStrictPolicy, httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 15,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        // Trả header Retry-After (giây) để client biết thời điểm có thể thử lại
+        var retryAfterSeconds = context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter)
+            ? (int)Math.Ceiling(retryAfter.TotalSeconds)
+            : 60;
+        context.HttpContext.Response.Headers.RetryAfter = retryAfterSeconds.ToString();
+        await context.HttpContext.Response.WriteAsync(
+            "Bạn đã gửi quá nhiều yêu cầu. Vui lòng thử lại sau ít phút.", cancellationToken);
+    };
+});
+
 builder.Services.AddOpenApi();
 
 var app = builder.Build();
@@ -341,6 +387,8 @@ if (app.Environment.IsDevelopment())
 }
 else
 {
+    // lỗi chưa bắt được trả ProblemDetails chung, KHÔNG lộ stack trace/ex.Message
+    app.UseExceptionHandler();
     // Bật Hsts ở Production
     app.UseHsts();
 }
@@ -353,6 +401,10 @@ app.UseStaticFiles();
 app.UseRouting();
 
 app.UseCors(AllowBlazorClientsPolicy);
+
+// Phải đặt sau UseRouting/UseCors; rate limiter chạy trước output cache để chặn cả request lặp
+app.UseRateLimiter();
+app.UseOutputCache();
 
 app.UseAuthentication();
 app.UseAuthorization();
