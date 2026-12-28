@@ -16,6 +16,15 @@ namespace WebApp.Api.Data.Configurations
             builder.Property(e => e.RepliedByEmployeeId).HasMaxLength(450);
             builder.Property(e => e.ReplyFromShop).HasMaxLength(1000);
 
+            // Mỗi khách hàng chỉ đánh giá 1 lần cho 1 sản phẩm (chống double-review race condition)
+            builder.HasIndex(e => new { e.ProductId, e.CustomerId })
+                .IsUnique()
+                .HasDatabaseName("UX_ProductReviews_ProductId_CustomerId");
+
+            // Phân trang đánh giá của sản phẩm theo thời gian
+            builder.HasIndex(e => new { e.ProductId, e.CreatedAt })
+                .HasDatabaseName("IX_ProductReviews_ProductId_CreatedAt");
+
             builder.HasOne(d => d.Customer).WithMany(p => p.ProductReviewCustomers)
                 .HasForeignKey(d => d.CustomerId)
                 .OnDelete(DeleteBehavior.ClientSetNull)

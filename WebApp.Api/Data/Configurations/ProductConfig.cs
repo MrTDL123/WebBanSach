@@ -31,6 +31,10 @@ namespace WebApp.Api.Data.Configurations
                 .HasDatabaseName("IX_Products_CreatedAt_Active")
                 .HasFilter("[IsActive] = 1");
 
+            // Hỗ trợ lọc sản phẩm đang bán + sắp xếp theo mức giảm giá (featured/sort discount)
+            builder.HasIndex(e => new { e.IsActive, e.DiscountPercent, e.ProductId })
+                .HasDatabaseName("IX_Products_IsActive_DiscountPercent_ProductId");
+
             builder.HasOne(d => d.Author).WithMany(p => p.Products)
                 .HasForeignKey(d => d.AuthorId)
                 .OnDelete(DeleteBehavior.ClientSetNull)

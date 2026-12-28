@@ -12,6 +12,13 @@ namespace WebApp.Api.Data.Configurations
 
             builder.Property(e => e.UnitPrice).HasColumnType("decimal(18, 2)");
 
+            // Tra cứu item theo đơn hàng và theo sản phẩm
+            builder.HasIndex(e => e.OrderId)
+                .HasDatabaseName("IX_OrderItems_OrderId");
+
+            builder.HasIndex(e => e.ProductId)
+                .HasDatabaseName("IX_OrderItems_ProductId");
+
             builder.HasOne(d => d.Order).WithMany(p => p.OrderItems)
                 .HasForeignKey(d => d.OrderId)
                 .HasConstraintName("FK_OrderItems_Orders");

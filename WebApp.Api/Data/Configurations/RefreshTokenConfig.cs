@@ -41,6 +41,13 @@ namespace WebApp.Api.Data.Configurations
             builder.HasIndex(e => e.Token)
                 .IsUnique();
 
+            // Tra cứu/thu hồi token theo user và dọn token hết hạn theo ExpiresAt
+            builder.HasIndex(e => e.UserId)
+                .HasDatabaseName("IX_RefreshTokens_UserId");
+
+            builder.HasIndex(e => e.ExpiresAt)
+                .HasDatabaseName("IX_RefreshTokens_ExpiresAt");
+
             // Cấu hình quan hệ với User
             builder.HasOne(e => e.User)
                 .WithMany(u => u.RefreshTokens)

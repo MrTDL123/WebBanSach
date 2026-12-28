@@ -18,6 +18,10 @@ namespace WebApp.Api.Data.Configurations
             builder.Property(e => e.UserId).HasMaxLength(450);
             builder.Property(e => e.Ward).HasMaxLength(100);
 
+            // Liệt kê địa chỉ theo khách hàng
+            builder.HasIndex(e => e.UserId)
+                .HasDatabaseName("IX_CustomerAddresses_UserId");
+
             builder.HasOne(d => d.User).WithMany(p => p.CustomerAddresses)
                 .HasForeignKey(d => d.UserId)
                 .HasConstraintName("FK_CustomerAddresses_Users");

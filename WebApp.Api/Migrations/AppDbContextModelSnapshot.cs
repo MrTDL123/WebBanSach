@@ -625,7 +625,8 @@ namespace WebApp.Api.Migrations
                     b.HasKey("AddressId")
                         .HasName("PK__Customer__091C2AFB07D93E46");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId")
+                        .HasDatabaseName("IX_CustomerAddresses_UserId");
 
                     b.ToTable("CustomerAddresses");
                 });
@@ -762,7 +763,11 @@ namespace WebApp.Api.Migrations
                     b.HasKey("OrderId")
                         .HasName("PK__Orders__C3905BCF623EC2DA");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("Status", "OrderDate")
+                        .HasDatabaseName("IX_Orders_Status_OrderDate");
+
+                    b.HasIndex("UserId", "OrderDate")
+                        .HasDatabaseName("IX_Orders_UserId_OrderDate");
 
                     b.HasIndex(new[] { "OrderCode" }, "UQ__Orders__999B5229FEEFC815")
                         .IsUnique();
@@ -793,9 +798,11 @@ namespace WebApp.Api.Migrations
                     b.HasKey("OrderItemId")
                         .HasName("PK__OrderIte__57ED068135DE7BF8");
 
-                    b.HasIndex("OrderId");
+                    b.HasIndex("OrderId")
+                        .HasDatabaseName("IX_OrderItems_OrderId");
 
-                    b.HasIndex("ProductId");
+                    b.HasIndex("ProductId")
+                        .HasDatabaseName("IX_OrderItems_ProductId");
 
                     b.ToTable("OrderItems");
                 });
@@ -876,6 +883,9 @@ namespace WebApp.Api.Migrations
 
                     b.HasIndex("PublisherId");
 
+                    b.HasIndex("IsActive", "DiscountPercent", "ProductId")
+                        .HasDatabaseName("IX_Products_IsActive_DiscountPercent_ProductId");
+
                     b.ToTable("Products");
                 });
 
@@ -950,9 +960,14 @@ namespace WebApp.Api.Migrations
 
                     b.HasIndex("CustomerId");
 
-                    b.HasIndex("ProductId");
-
                     b.HasIndex("RepliedByEmployeeId");
+
+                    b.HasIndex("ProductId", "CreatedAt")
+                        .HasDatabaseName("IX_ProductReviews_ProductId_CreatedAt");
+
+                    b.HasIndex("ProductId", "CustomerId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_ProductReviews_ProductId_CustomerId");
 
                     b.ToTable("ProductReviews");
                 });
@@ -1100,10 +1115,14 @@ namespace WebApp.Api.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ExpiresAt")
+                        .HasDatabaseName("IX_RefreshTokens_ExpiresAt");
+
                     b.HasIndex("Token")
                         .IsUnique();
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId")
+                        .HasDatabaseName("IX_RefreshTokens_UserId");
 
                     b.ToTable("RefreshTokens", (string)null);
                 });

@@ -12,6 +12,13 @@ namespace WebApp.Api.Data.Configurations
 
             builder.HasIndex(e => e.OrderCode, "UQ__Orders__999B5229FEEFC815").IsUnique();
 
+            // Lịch sử đơn theo khách hàng + lọc đơn theo trạng thái/sắp xếp theo ngày
+            builder.HasIndex(e => new { e.UserId, e.OrderDate })
+                .HasDatabaseName("IX_Orders_UserId_OrderDate");
+
+            builder.HasIndex(e => new { e.Status, e.OrderDate })
+                .HasDatabaseName("IX_Orders_Status_OrderDate");
+
             builder.Property(e => e.DiscountAmount).HasColumnType("decimal(18, 2)");
             builder.Property(e => e.Notes).HasMaxLength(500);
             builder.Property(e => e.OrderCode).HasMaxLength(50);
