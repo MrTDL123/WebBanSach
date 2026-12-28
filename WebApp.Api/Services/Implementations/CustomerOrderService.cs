@@ -310,8 +310,6 @@ namespace WebApp.Api.Services.Implementations
             var query = _context.Orders
                 .AsNoTracking()
                 .Where(o => o.UserId == userId)
-                .Include(o => o.OrderItems)
-                    .ThenInclude(oi => oi.Product)
                 .AsQueryable();
 
             // Lọc theo trạng thái đơn hàng nếu có truyền vào
@@ -327,31 +325,52 @@ namespace WebApp.Api.Services.Implementations
                 }
             }
 
-            var orders = await query
+            // ảnh phụ đầu tiên được chọn theo OrderItemId tăng dần; giới hạn an toàn 100 đơn gần nhất.
+            var rows = await query
                 .OrderByDescending(o => o.OrderDate)
-                .ToListAsync();
-
-            var result = orders.Select(o =>
-            {
-                var firstItem = o.OrderItems.FirstOrDefault();
-                int otherCount = Math.Max(0, o.OrderItems.Count - 1);
-
-                return new OrderListItemDto(
+                .ThenByDescending(o => o.OrderId)
+                .Take(100)
+                .Select(o => new
+                {
                     o.OrderId,
                     o.OrderCode,
                     o.OrderDate,
                     o.Status,
-                    GetOrderStatusText((OrderStatus)o.Status),
                     o.TotalAmount,
                     o.IsPaid,
-                    firstItem?.Product?.Title ?? "Sản phẩm",
-                    firstItem?.Product?.MainImageUrl,
-                    firstItem?.Quantity ?? 1,
-                    otherCount,
                     o.ReceiverName,
-                    o.ReceiverPhone
-                );
-            }).ToList();
+                    o.ReceiverPhone,
+                    FirstProductTitle = o.OrderItems
+                        .OrderBy(oi => oi.OrderItemId)
+                        .Select(oi => oi.Product.Title)
+                        .FirstOrDefault(),
+                    FirstProductImageUrl = o.OrderItems
+                        .OrderBy(oi => oi.OrderItemId)
+                        .Select(oi => oi.Product.MainImageUrl)
+                        .FirstOrDefault(),
+                    FirstProductQuantity = o.OrderItems
+                        .OrderBy(oi => oi.OrderItemId)
+                        .Select(oi => oi.Quantity)
+                        .FirstOrDefault(),
+                    TotalItemCount = o.OrderItems.Count()
+                })
+                .ToListAsync();
+
+            var result = rows.Select(o => new OrderListItemDto(
+                o.OrderId,
+                o.OrderCode,
+                o.OrderDate,
+                o.Status,
+                GetOrderStatusText((OrderStatus)o.Status),
+                o.TotalAmount,
+                o.IsPaid,
+                string.IsNullOrWhiteSpace(o.FirstProductTitle) ? "Sản phẩm" : o.FirstProductTitle,
+                o.FirstProductImageUrl,
+                o.TotalItemCount == 0 ? 1 : o.FirstProductQuantity,
+                Math.Max(0, o.TotalItemCount - 1),
+                o.ReceiverName,
+                o.ReceiverPhone
+            )).ToList();
 
             return ApiResponse<List<OrderListItemDto>>.SuccessResult(result);
         }

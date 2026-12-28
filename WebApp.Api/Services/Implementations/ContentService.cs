@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using WebApp.Api.Data;
 using WebApp.Api.Entities;
 using WebApp.Api.Services.Interfaces;
@@ -12,7 +12,7 @@ namespace WebApp.Api.Services.Implementations
         private readonly AppDbContext _context;
         private readonly IFileStorageService _fileStorageService;
 
-        public ContentService(AppDbContext context, IFileStorageService fileStorageService)
+        public ContentService(AppDbContext context, IFileStorageService fileStorageService, ILogger<ContentService> logger)
         {
             _context = context;
             _fileStorageService = fileStorageService;
@@ -27,9 +27,10 @@ namespace WebApp.Api.Services.Implementations
 
             if (!string.IsNullOrWhiteSpace(filterDto.SearchTerm))
             {
-                var term = filterDto.SearchTerm.Trim().ToLower();
-                query = query.Where(p => p.Title.ToLower().Contains(term)
-                                        || (p.Author != null && p.Author.AuthorName.ToLower().Contains(term)));
+                var term = filterDto.SearchTerm.Trim();
+                // Dùng EF.Functions.Like thay ToLower().Contains để tránh hàm LOWER phá index/collation (SQL Server mặc định CI)
+                query = query.Where(p => EF.Functions.Like(p.Title, $"%{term}%")
+                                        || (p.Author != null && EF.Functions.Like(p.Author.AuthorName, $"%{term}%")));
             }
 
             // Vì trong ProductFilterDto CategoryId được khai báo kiểu dữ liệu int? (Nullable int) có thuộc
@@ -56,12 +57,16 @@ namespace WebApp.Api.Services.Implementations
                 query = query.Where(p => p.StockQuantity < 10);
             }
 
+            // Chặn tham số phân trang bất thường từ client
+            var pageIndex = Math.Max(1, filterDto.PageIndex);
+            var pageSize = Math.Clamp(filterDto.PageSize, 1, 100);
+
             var totalItems = await query.CountAsync();
 
             var items = await query
                 .OrderByDescending(p => p.ProductId)
-                .Skip((filterDto.PageIndex - 1) * filterDto.PageSize)
-                .Take(filterDto.PageSize)
+                .Skip((pageIndex - 1) * pageSize)
+                .Take(pageSize)
                 .Select(p => new ProductListDto(
                     p.ProductId,
                     p.Title,
@@ -81,8 +86,8 @@ namespace WebApp.Api.Services.Implementations
             {
                 Items = items,
                 TotalCount = totalItems,
-                PageIndex = filterDto.PageIndex,
-                PageSize = filterDto.PageSize
+                PageIndex = pageIndex,
+                PageSize = pageSize
             };
             return ApiResponse<PagedResultDto<ProductListDto>>.SuccessResult(pagedResult);
         }
@@ -197,7 +202,7 @@ namespace WebApp.Api.Services.Implementations
 
                 return ApiResponse<bool>.SuccessResult(true, "Cập nhật sản phẩm thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 await transaction.RollbackAsync();
 
@@ -214,7 +219,7 @@ namespace WebApp.Api.Services.Implementations
                     }
                 }
 
-                return ApiResponse<bool>.FailureResult($"Lỗi khi cập nhật sản phẩm: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi cập nhật sản phẩm. Vui lòng thử lại sau.");
             }
         }
 
@@ -277,10 +282,10 @@ namespace WebApp.Api.Services.Implementations
 
                 return ApiResponse<bool>.SuccessResult(true, "Thêm sản phẩm mới thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 await transaction.RollbackAsync();
-                return ApiResponse<bool>.FailureResult($"Lỗi khi tạo sản phẩm: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi tạo sản phẩm. Vui lòng thử lại sau.");
             }
         }
 
@@ -346,9 +351,9 @@ namespace WebApp.Api.Services.Implementations
                 _context.Products.Remove(product);
                 await _context.SaveChangesAsync();
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi xóa sản phẩm: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi xóa sản phẩm. Vui lòng thử lại sau.");
             }
 
             return ApiResponse<bool>.SuccessResult(true, "Xóa sản phẩm thành công");
@@ -457,10 +462,10 @@ namespace WebApp.Api.Services.Implementations
 
                 return ApiResponse<bool>.SuccessResult(true, "Cập nhật sách 0 đồng thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 await transaction.RollbackAsync();
-                return ApiResponse<bool>.FailureResult($"Lỗi khi cập nhật sách 0 đồng: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi cập nhật sách 0 đồng. Vui lòng thử lại sau.");
             }
         }
 
@@ -502,10 +507,10 @@ namespace WebApp.Api.Services.Implementations
 
                 return ApiResponse<bool>.SuccessResult(true, "Thêm sách 0 đồng mới thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 await transaction.RollbackAsync();
-                return ApiResponse<bool>.FailureResult($"Lỗi khi tạo sách 0 đồng: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi tạo sách 0 đồng. Vui lòng thử lại sau.");
             }
         }
 
@@ -607,9 +612,9 @@ namespace WebApp.Api.Services.Implementations
                 await _context.SaveChangesAsync();
                 return ApiResponse<bool>.SuccessResult(true, "Xóa sách 0 đồng thành công");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi xóa sách 0 đồng: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi xóa sách 0 đồng. Vui lòng thử lại sau.");
             }
         }
 
@@ -723,9 +728,9 @@ namespace WebApp.Api.Services.Implementations
                 await _context.SaveChangesAsync();
                 return ApiResponse<bool>.SuccessResult(true, "Tạo danh mục thành công.");
             }
-            catch (Exception ex) 
+            catch (Exception) 
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi tạo danh mục: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi tạo danh mục. Vui lòng thử lại sau.");
             }  
         }
 
@@ -744,9 +749,9 @@ namespace WebApp.Api.Services.Implementations
                 await _context.SaveChangesAsync();
                 return ApiResponse<bool>.SuccessResult(true, "Tạo tác giả thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi tạo tác giả: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi tạo tác giả. Vui lòng thử lại sau.");
             }
         }
 
@@ -766,9 +771,9 @@ namespace WebApp.Api.Services.Implementations
                 await _context.SaveChangesAsync();
                 return ApiResponse<bool>.SuccessResult(true, "Tạo nhà xuất bản thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi tạo nhà xuất bản: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi tạo nhà xuất bản. Vui lòng thử lại sau.");
             }
         }
 
@@ -790,9 +795,9 @@ namespace WebApp.Api.Services.Implementations
                 await _context.SaveChangesAsync();
                 return ApiResponse<bool>.SuccessResult(true, "Tạo voucher thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi tạo voucher: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi tạo voucher. Vui lòng thử lại sau.");
             }
         }
 
@@ -810,9 +815,9 @@ namespace WebApp.Api.Services.Implementations
                 await _context.SaveChangesAsync();
                 return ApiResponse<bool>.SuccessResult(true, "Cập nhật danh mục thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi cập nhật danh mục: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi cập nhật danh mục. Vui lòng thử lại sau.");
             }
         }
 
@@ -830,9 +835,9 @@ namespace WebApp.Api.Services.Implementations
                 await _context.SaveChangesAsync();
                 return ApiResponse<bool>.SuccessResult(true, "Cập nhật tác giả thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi cập nhật tác giả: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi cập nhật tác giả. Vui lòng thử lại sau.");
             }
         }
 
@@ -851,9 +856,9 @@ namespace WebApp.Api.Services.Implementations
                 await _context.SaveChangesAsync();
                 return ApiResponse<bool>.SuccessResult(true, "Cập nhật nhà xuất bản thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi cập nhật nhà xuất bản: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi cập nhật nhà xuất bản. Vui lòng thử lại sau.");
             }
         }
 
@@ -874,9 +879,9 @@ namespace WebApp.Api.Services.Implementations
                 await _context.SaveChangesAsync();
                 return ApiResponse<bool>.SuccessResult(true, "Cập nhật voucher thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi cập nhật voucher: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi cập nhật voucher. Vui lòng thử lại sau.");
             }
         }
 
@@ -896,9 +901,9 @@ namespace WebApp.Api.Services.Implementations
                 await _context.SaveChangesAsync();
                 return ApiResponse<bool>.SuccessResult(true, "Xóa danh mục thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi xóa danh mục: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi xóa danh mục. Vui lòng thử lại sau.");
             }
         }
 
@@ -918,9 +923,9 @@ namespace WebApp.Api.Services.Implementations
                 await _context.SaveChangesAsync();
                 return ApiResponse<bool>.SuccessResult(true, "Xóa tác giả thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi xóa tác giả: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi xóa tác giả. Vui lòng thử lại sau.");
             } 
         }
 
@@ -940,9 +945,9 @@ namespace WebApp.Api.Services.Implementations
                 await _context.SaveChangesAsync();
                 return ApiResponse<bool>.SuccessResult(true, "Xóa nhà xuất bản thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi xóa nhà xuất bản: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi xóa nhà xuất bản. Vui lòng thử lại sau.");
             }
         }
 
@@ -957,9 +962,9 @@ namespace WebApp.Api.Services.Implementations
                 await _context.SaveChangesAsync();
                 return ApiResponse<bool>.SuccessResult(true, "Xóa voucher thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<bool>.FailureResult($"Lỗi khi xóa voucher: {ex.Message}");
+                return ApiResponse<bool>.FailureResult($"Lỗi khi xóa voucher. Vui lòng thử lại sau.");
             }
         }
     }

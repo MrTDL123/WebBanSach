@@ -41,11 +41,6 @@ namespace WebApp.Api.Services.Implementations
                 ))
                 .ToListAsync();
 
-            if (!categories.Any())
-            {
-                categories = GetFallbackCategories();
-            }
-
             return ApiResponse<List<CategoryDto>>.SuccessResult(categories);
         }
 
@@ -78,18 +73,20 @@ namespace WebApp.Api.Services.Implementations
                 query = query.Where(p => (p.Price * (1 - p.DiscountPercent / 100m)) <= filter.MaxPrice.Value);
             }
 
+            // Thêm sắp xếp giảm dần theo id để tránh các sản phẩm có điều kiện trả về y hệt nhau tranh vị trí
             query = filter.SortBy?.ToLowerInvariant() switch
             {
-                "price-asc" => query.OrderBy(p => p.Price * (1 - p.DiscountPercent / 100m)),
-                "price-desc" => query.OrderByDescending(p => p.Price * (1 - p.DiscountPercent / 100m)),
-                "rating" => query.OrderByDescending(p => p.ProductReviews.Any() ? p.ProductReviews.Average(r => (double)r.Rating) : 5.0),
-                "discount" => query.OrderByDescending(p => p.DiscountPercent),
+                "price-asc" => query.OrderBy(p => p.Price * (1 - p.DiscountPercent / 100m)).ThenByDescending(p => p.ProductId),
+                "price-desc" => query.OrderByDescending(p => p.Price * (1 - p.DiscountPercent / 100m)).ThenByDescending(p => p.ProductId),
+                "rating" => query.OrderByDescending(p => p.ProductReviews.Any() ? p.ProductReviews.Average(r => (double)r.Rating) : 5.0).ThenByDescending(p => p.ProductId),
+                "discount" => query.OrderByDescending(p => p.DiscountPercent).ThenByDescending(p => p.ProductId),
                 _ => query.OrderByDescending(p => p.ProductId)
             };
 
             var totalCount = await query.CountAsync();
             var page = Math.Max(1, filter.Page);
-            var pageSize = filter.PageSize > 0 ? filter.PageSize : 12;
+            // Chặn pageSize bất thường từ client (DoS)
+            var pageSize = Math.Clamp(filter.PageSize, 1, 50);
 
             var items = await query
                 .Skip((page - 1) * pageSize)
@@ -108,23 +105,21 @@ namespace WebApp.Api.Services.Implementations
                 ))
                 .ToListAsync();
 
-            if (totalCount == 0 && string.IsNullOrWhiteSpace(filter.Keyword))
-            {
-                return GetFallbackPagedProducts(filter);
-            }
-
             var result = new PagedResult<ProductListItemDto>(items, totalCount, page, pageSize);
             return ApiResponse<PagedResult<ProductListItemDto>>.SuccessResult(result);
         }
 
         public async Task<ApiResponse<List<ProductListItemDto>>> GetFeaturedProductsAsync(int count = 8)
         {
+            // Giới hạn số lượng sản phẩm featured tối đa 24
+            var take = Math.Clamp(count, 1, 24);
+
             var products = await _context.Products
                 .AsNoTracking()
                 .Where(p => p.IsActive)
                 .OrderByDescending(p => p.DiscountPercent)
                 .ThenByDescending(p => p.ProductId)
-                .Take(count)
+                .Take(take)
                 .Select(p => new ProductListItemDto(
                     p.ProductId,
                     p.Title,
@@ -139,76 +134,41 @@ namespace WebApp.Api.Services.Implementations
                 ))
                 .ToListAsync();
 
-            if (!products.Any())
-            {
-                products = GetFallbackAllProducts().Take(count).ToList();
-            }
-
             return ApiResponse<List<ProductListItemDto>>.SuccessResult(products);
         }
 
         public async Task<ApiResponse<ProductDto>> GetProductByIdAsync(int id)
         {
-            var product = await _context.Products
+            // Code cũ Include quá nhiều bảng quan hệ 1-N có thể gây trùng lặp dữ liệu theo cấp số nhân
+            var dto = await _context.Products
                 .AsNoTracking()
-                .Include(p => p.Category)
-                .Include(p => p.Author)
-                .Include(p => p.Publisher)
-                .Include(p => p.ProductImages)
-                .Include(p => p.ProductReviews)
-                .FirstOrDefaultAsync(p => p.ProductId == id && p.IsActive);
+                .Where(p => p.ProductId == id && p.IsActive)
+                .Select(p => new ProductDto(
+                    p.ProductId,
+                    p.Title,
+                    p.Description,
+                    p.Price,
+                    p.DiscountPercent,
+                    p.StockQuantity,
+                    p.MainImageUrl,
+                    p.ProductImages.OrderBy(img => img.ImageId).Select(img => img.ImageUrl).ToList(),
+                    p.IsActive,
+                    p.CategoryId,
+                    p.Category.CategoryName,
+                    p.AuthorId,
+                    p.Author.AuthorName,
+                    p.PublisherId,
+                    p.Publisher.PublisherName,
+                    p.SupplierName ?? string.Empty,
+                    p.ProductReviews.Any() ? p.ProductReviews.Average(r => (double)r.Rating) : 5.0,
+                    p.ProductReviews.Count
+                ))
+                .FirstOrDefaultAsync();
 
-            if (product == null)
+            if (dto == null)
             {
-                var fallback = GetFallbackAllProducts().FirstOrDefault(p => p.ProductId == id);
-                if (fallback != null)
-                {
-                    var fallbackDto = new ProductDto(
-                        fallback.ProductId,
-                        fallback.Title,
-                        "Tác phẩm văn học kinh điển lưu truyền qua nhiều thế hệ độc giả Việt Nam.",
-                        fallback.Price,
-                        fallback.DiscountPercent,
-                        fallback.StockQuantity,
-                        fallback.MainImageUrl,
-                        new List<string>(),
-                        fallback.IsActive,
-                        1,
-                        fallback.CategoryName ?? "Văn Học",
-                        1,
-                        fallback.AuthorName ?? "Nhiều tác giả",
-                        1,
-                        "NXB Văn Học",
-                        "Công ty Cổ phần Sách Văn Hóa",
-                        fallback.AverageRating,
-                        12
-                    );
-                    return ApiResponse<ProductDto>.SuccessResult(fallbackDto);
-                }
-
                 return ApiResponse<ProductDto>.FailureResult("Không tìm thấy sản phẩm.");
             }
-
-            var dto = new ProductDto(
-                product.ProductId,
-                product.Title,
-                product.Description,
-                product.Price,
-                product.DiscountPercent,
-                product.StockQuantity,
-                product.MainImageUrl,
-                product.ProductImages.Select(img => img.ImageUrl).ToList(),
-                product.IsActive,
-                product.CategoryId,
-                product.Category.CategoryName,
-                product.AuthorId,
-                product.Author.AuthorName,
-                product.PublisherId,
-                product.Publisher.PublisherName,
-                product.SupplierName ?? string.Empty,
-                product.ProductReviews.Any() ? product.ProductReviews.Average(r => (double)r.Rating) : 5.0,
-                product.ProductReviews.Count
-            );
 
             return ApiResponse<ProductDto>.SuccessResult(dto);
         }
@@ -220,6 +180,7 @@ namespace WebApp.Api.Services.Implementations
                 .AsNoTracking()
                 .Where(b => b.IsActive)
                 .OrderBy(b => b.DisplayOrder)
+                .ThenBy(b => b.BannerId)
                 .Select(b => new BannerDto(
                     b.BannerId,
                     b.Title,
@@ -229,14 +190,9 @@ namespace WebApp.Api.Services.Implementations
                 ))
                 .ToListAsync();
 
-            if (!banners.Any())
-            {
-                banners = GetFallbackBanners();
-            }
-
             // 2. Lấy Danh mục Active
             var catResponse = await GetCategoriesAsync();
-            var categories = catResponse.Data ?? GetFallbackCategories();
+            var categories = catResponse.Data ?? new List<CategoryDto>();
 
             // 3. Sách Mới Nhất (8 sách)
             var newProducts = await _context.Products
@@ -258,17 +214,13 @@ namespace WebApp.Api.Services.Implementations
                 ))
                 .ToListAsync();
 
-            if (!newProducts.Any())
-            {
-                newProducts = GetFallbackAllProducts().Take(8).ToList();
-            }
-
             // 4. Sách Bán Chạy (Dựa trên số lượng mua trong OrderItems hoặc DiscountPercent cao)
             var bestSellerProducts = await _context.Products
                 .AsNoTracking()
                 .Where(p => p.IsActive)
                 .OrderByDescending(p => p.OrderItems.Sum(oi => (int?)oi.Quantity) ?? 0)
                 .ThenByDescending(p => p.DiscountPercent)
+                .ThenByDescending(p => p.ProductId)
                 .Take(8)
                 .Select(p => new ProductListItemDto(
                     p.ProductId,
@@ -283,11 +235,6 @@ namespace WebApp.Api.Services.Implementations
                     p.ProductReviews.Any() ? p.ProductReviews.Average(r => (double)r.Rating) : 5.0
                 ))
                 .ToListAsync();
-
-            if (!bestSellerProducts.Any())
-            {
-                bestSellerProducts = GetFallbackAllProducts().OrderByDescending(p => p.DiscountPercent).Take(8).ToList();
-            }
 
             // 5. Tủ sách 0 đồng (FreeBooks)
             var freeBooks = await _context.FreeBooks
@@ -308,11 +255,6 @@ namespace WebApp.Api.Services.Implementations
                 ))
                 .ToListAsync();
 
-            if (!freeBooks.Any())
-            {
-                freeBooks = GetFallbackFreeBooks();
-            }
-
             var homePageData = new HomePageDataDto(
                 Banners: banners,
                 Categories: categories,
@@ -330,6 +272,7 @@ namespace WebApp.Api.Services.Implementations
                 .AsNoTracking()
                 .Where(a => a.IsActive && a.Products.Any(p => p.IsActive))
                 .OrderBy(a => a.AuthorName)
+                .ThenBy(a => a.AuthorId)
                 .Select(a => new AuthorDto(
                     a.AuthorId,
                     a.AuthorName,
@@ -339,49 +282,56 @@ namespace WebApp.Api.Services.Implementations
                 ))
                 .ToListAsync();
 
-            if (!authors.Any())
-            {
-                authors = GetFallbackAuthors();
-            }
-
             return ApiResponse<List<AuthorDto>>.SuccessResult(authors);
         }
 
         public async Task<ApiResponse<PagedResult<ProductReviewDto>>> GetProductReviewsAsync(int productId, int page = 1, int pageSize = 10, string? currentUserId = null)
         {
-            var query = _context.ProductReviews
-                .AsNoTracking()
-                .Include(r => r.Customer)
-                .Where(r => r.ProductId == productId)
-                .OrderByDescending(r => r.CreatedAt);
-
-            var totalCount = await query.CountAsync();
             page = Math.Max(1, page);
-            pageSize = pageSize > 0 ? pageSize : 10;
+            pageSize = Math.Clamp(pageSize, 1, 50);
 
-            var reviews = await query
+            var baseQuery = _context.ProductReviews
+                .AsNoTracking()
+                .Where(r => r.ProductId == productId);
+
+            var totalCount = await baseQuery.CountAsync();
+            var reviews = await baseQuery
+                .OrderByDescending(r => r.CreatedAt)
+                .ThenByDescending(r => r.ReviewId)
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
+                .Select(r => new
+                {
+                    r.ReviewId,
+                    r.CustomerId,
+                    ReviewerName = r.Customer.FullName ?? r.Customer.UserName ?? "Khách hàng",
+                    ReviewerAvatarUrl = r.Customer.AvatarUrl,
+                    r.Rating,
+                    r.Comment,
+                    r.CreatedAt
+                })
                 .ToListAsync();
 
             // Lấy danh sách ID của những user đã mua sản phẩm này trong đơn hàng Completed
             var customerIds = reviews.Select(r => r.CustomerId).Distinct().ToList();
-            var verifiedCustomerIds = await _context.OrderItems
-                .AsNoTracking()
-                .Where(oi => oi.ProductId == productId &&
-                             oi.Order.Status == (int)OrderStatus.Completed &&
-                             customerIds.Contains(oi.Order.UserId))
-                .Select(oi => oi.Order.UserId)
-                .Distinct()
-                .ToListAsync();
+            var verifiedCustomerIds = customerIds.Count == 0
+                ? new List<string>()
+                : await _context.OrderItems
+                    .AsNoTracking()
+                    .Where(oi => oi.ProductId == productId &&
+                                 oi.Order.Status == (int)OrderStatus.Completed &&
+                                 customerIds.Contains(oi.Order.UserId))
+                    .Select(oi => oi.Order.UserId)
+                    .Distinct()
+                    .ToListAsync();
 
             var verifiedSet = new HashSet<string>(verifiedCustomerIds);
 
             var items = reviews.Select(r => new ProductReviewDto(
                 ReviewId: r.ReviewId,
                 UserId: r.CustomerId,
-                ReviewerName: MaskCustomerName(r.Customer.FullName ?? r.Customer.UserName ?? "Khách hàng"),
-                ReviewerAvatarUrl: r.Customer.AvatarUrl,
+                ReviewerName: MaskCustomerName(r.ReviewerName),
+                ReviewerAvatarUrl: r.ReviewerAvatarUrl,
                 Rating: r.Rating,
                 Comment: r.Comment,
                 CreatedAt: r.CreatedAt,
@@ -475,101 +425,6 @@ namespace WebApp.Api.Services.Implementations
             }
 
             return $"{parts[0]} {string.Join(" ", parts.Skip(1).Select(p => p[0] + "."))}";
-        }
-
-        private static List<BannerDto> GetFallbackBanners() => new()
-        {
-            new BannerDto(1, "Đại Tiệc Sách Văn Hóa 2026", "/images/banners/banner-1.jpg", "/books", 1),
-            new BannerDto(2, "Tủ Sách Không Đồng - Lan Tỏa Tri Thức", "/images/banners/banner-2.jpg", "/free-books", 2),
-            new BannerDto(3, "Tinh Hoa Văn Học Cổ Điển", "/images/banners/banner-3.jpg", "/categories/1", 3)
-        };
-
-        private static List<FreeBookDto> GetFallbackFreeBooks() => new()
-        {
-            new FreeBookDto(1, "Hạt Giống Tâm Hồn", "First News", "Sách truyền cảm hứng sống đẹp", "/images/covers/free-book-1.jpg", 10, "90%", "Cộng đồng quyên góp", true),
-            new FreeBookDto(2, "Búp Sen Xanh", "Sơn Tùng", "Tiểu thuyết về thời niên thiếu của Bác Hồ", "/images/covers/free-book-2.jpg", 5, "85%", "Nhà xuất bản trao tặng", true),
-            new FreeBookDto(3, "Đắc Nhân Tâm", "Dale Carnegie", "Nghệ thuật giao tiếp và đối nhân xử thế", "/images/covers/free-book-3.jpg", 8, "95%", "Bạn đọc thân thiết", true)
-        };
-
-        private static List<AuthorDto> GetFallbackAuthors() => new()
-        {
-            new AuthorDto(1, "Nguyễn Du", "Đại thi hào dân tộc Việt Nam, Danh nhân văn hóa thế giới", 5, true),
-            new AuthorDto(2, "Ngô Sĩ Liên", "Nhà sử học lỗi lạc thời Lê sơ, tác giả Đại Việt Sử Ký Toàn Thư", 3, true),
-            new AuthorDto(3, "Vũ Trọng Phụng", "Cây bút trào phúng bậc thầy của văn học hiện thực Việt Nam",4, true),
-            new AuthorDto(4, "Nam Cao", "Nhà văn hiện thực xuất sắc với ngòi bút sắc lạnh giàu nhân đạo", 6, true)
-        };
-
-        private static List<CategoryDto> GetFallbackCategories() => new()
-        {
-            new CategoryDto(1, "Văn Học Cổ Điển", "Các danh tác văn chương trường tồn theo năm tháng", 2, true),
-            new CategoryDto(2, "Sử Việt & Dã Sử", "Dấu ấn thăng trầm qua các triều đại lịch sử", 3, true),
-            new CategoryDto(3, "Văn Học Hiện Thực", "Giai đoạn văn học 1930 - 1945", 3, true),
-            new CategoryDto(4, "Triết Học Đông Phương", "Minh triết Á Đông, Nho - Y - Lý - Số", 2, true),
-            new CategoryDto(5, "Thơ Ca & Tản Văn", "Những vần thơ trác tuyệt của dân tộc", 2, true)
-        };
-
-        private static List<ProductListItemDto> GetFallbackAllProducts() => new()
-        {
-            new ProductListItemDto(1, "Truyện Kiều (Bản Duy Minh Thị 1872)", "Nguyễn Du", "Văn Học Cổ Điển", 185000, 15, "/images/covers/truyen-kieu.svg", 50, true, 4.9),
-            new ProductListItemDto(2, "Đại Việt Sử Ký Toàn Thư (Trọn bộ)", "Ngô Sĩ Liên", "Sử Việt & Dã Sử", 350000, 0, "/images/covers/dai-viet-su-ky.svg", 20, true, 5.0),
-            new ProductListItemDto(3, "Việt Nam Sử Lược", "Trần Trọng Kim", "Sử Việt & Dã Sử", 220000, 10, "/images/covers/viet-nam-su-luoc.svg", 35, true, 4.8),
-            new ProductListItemDto(4, "Số Đỏ (Bản bìa cứng)", "Vũ Trọng Phụng", "Văn Học Hiện Thực", 160000, 20, "/images/covers/so-do.svg", 40, true, 4.7),
-            new ProductListItemDto(5, "Tắt Đèn", "Ngô Tất Tố", "Văn Học Hiện Thực", 125000, 10, "/images/covers/tat-den.svg", 60, true, 4.6),
-            new ProductListItemDto(6, "Đạo Đức Kinh (Nguyên tác và Bình giải)", "Lão Tử", "Triết Học Đông Phương", 195000, 5, "/images/covers/dao-duc-kinh.svg", 25, true, 4.9),
-            new ProductListItemDto(7, "Chinh Phụ Ngâm (Bản diễn Nôm)", "Đoàn Thị Điểm", "Thơ Ca & Tản Văn", 140000, 10, "/images/covers/chinh-phu-ngam.svg", 30, true, 4.8),
-            new ProductListItemDto(8, "Nam Quốc Sơn Hà (Khảo luận tư tưởng)", "Lý Thường Kiệt", "Thơ Ca & Tản Văn", 110000, 0, "/images/covers/nam-quoc-son-ha.svg", 45, true, 4.9),
-            new ProductListItemDto(9, "Lão Hạc & Tuyển Tập Truyện Ngắn", "Nam Cao", "Văn Học Hiện Thực", 135000, 15, "", 28, true, 4.8),
-            new ProductListItemDto(10, "Lục Vân Tiên (Bản truyền kỳ)", "Nguyễn Đình Chiểu", "Văn Học Cổ Điển", 155000, 10, "", 22, true, 4.7),
-            new ProductListItemDto(11, "Hoàng Lê Nhất Thống Chí", "Ngô Gia Văn Phái", "Sử Việt & Dã Sử", 260000, 15, "", 18, true, 4.8),
-            new ProductListItemDto(12, "Luận Ngữ (Khảo dịch tinh hoa)", "Khổng Tử", "Triết Học Đông Phương", 210000, 10, "", 32, true, 4.8)
-        };
-
-        private static ApiResponse<PagedResult<ProductListItemDto>> GetFallbackPagedProducts(ProductFilterDto filter)
-        {
-            var query = GetFallbackAllProducts().AsEnumerable();
-
-            if (!string.IsNullOrWhiteSpace(filter.Keyword))
-            {
-                var kw = filter.Keyword.Trim();
-                query = query.Where(p => p.Title.Contains(kw, StringComparison.OrdinalIgnoreCase) ||
-                                         (p.AuthorName != null && p.AuthorName.Contains(kw, StringComparison.OrdinalIgnoreCase)));
-            }
-
-            if (filter.CategoryId.HasValue && filter.CategoryId.Value > 0)
-            {
-                var catName = GetFallbackCategories().FirstOrDefault(c => c.CategoryId == filter.CategoryId.Value)?.CategoryName;
-                if (!string.IsNullOrEmpty(catName))
-                {
-                    query = query.Where(p => string.Equals(p.CategoryName, catName, StringComparison.OrdinalIgnoreCase));
-                }
-            }
-
-            if (filter.MinPrice.HasValue)
-            {
-                query = query.Where(p => p.FinalPrice >= filter.MinPrice.Value);
-            }
-
-            if (filter.MaxPrice.HasValue)
-            {
-                query = query.Where(p => p.FinalPrice <= filter.MaxPrice.Value);
-            }
-
-            query = filter.SortBy?.ToLowerInvariant() switch
-            {
-                "price-asc" => query.OrderBy(p => p.FinalPrice),
-                "price-desc" => query.OrderByDescending(p => p.FinalPrice),
-                "rating" => query.OrderByDescending(p => p.AverageRating),
-                "discount" => query.OrderByDescending(p => p.DiscountPercent),
-                _ => query.OrderBy(p => p.ProductId)
-            };
-
-            var totalCount = query.Count();
-            var page = Math.Max(1, filter.Page);
-            var pageSize = filter.PageSize > 0 ? filter.PageSize : 12;
-            var items = query.Skip((page - 1) * pageSize).Take(pageSize).ToList();
-
-            var result = new PagedResult<ProductListItemDto>(items, totalCount, page, pageSize);
-            return ApiResponse<PagedResult<ProductListItemDto>>.SuccessResult(result);
         }
     }
 }
