@@ -146,8 +146,8 @@ namespace WebApp.Api.Services.Implementations
         {
             try
             {
-                var staffUserIds = await (from ur in _context.UserRoles
-                                          join r in _roleManager.Roles on ur.RoleId equals r.Id
+                var staffUserIds = await (from ur in _context.UserRoles.AsNoTracking()
+                                          join r in _context.Roles.AsNoTracking() on ur.RoleId equals r.Id
                                           where r.Name != "Customer" && r.Name != "Admin"
                                           select ur.UserId)
                                           .Distinct()
@@ -159,23 +159,35 @@ namespace WebApp.Api.Services.Implementations
                     .OrderByDescending(u => u.CreatedAt)
                     .ToListAsync();
 
-                var staffList = new List<UserListItemDto>();
+                // Lấy toàn bộ cặp (UserId, RoleName) bằng 1 truy vấn duy nhất thay vì GetRolesAsync trong vòng lặp
+                var staffRolePairs = await (from ur in _context.UserRoles.AsNoTracking()
+                                            join r in _context.Roles.AsNoTracking() on ur.RoleId equals r.Id
+                                            where staffUserIds.Contains(ur.UserId)
+                                            select new { ur.UserId, RoleName = r.Name })
+                                            .ToListAsync();
 
-                foreach (var user in staffUsers)
+                var rolesByUser = staffRolePairs
+                    .GroupBy(x => x.UserId)
+                    .ToDictionary(
+                        g => g.Key,
+                        g => g.Select(x => x.RoleName)
+                              .Where(name => !string.IsNullOrEmpty(name))
+                              .Select(name => name!)
+                              .ToList());
+
+                // Ở code cũ Tiến sử dụng vòng lặp foreach và lấy userManager truy vấn database roles của user đang xét
+                // rolesByUser là dictionary lấy userId làm Key và Value là danh sách Roles, tránh gọi database liên tục
+                var staffList = staffUsers.Select(user => new UserListItemDto
                 {
-                    var roles = await _userManager.GetRolesAsync(user);
-                    staffList.Add(new UserListItemDto
-                    {
-                        UserId = user.Id,
-                        FullName = user.FullName ?? string.Empty,
-                        Email = user.Email ?? string.Empty,
-                        PhoneNumber = user.PhoneNumber ?? "",
-                        AvatarUrl = user.AvatarUrl ?? string.Empty,
-                        IsActive = user.IsActive,
-                        CreatedAt = user.CreatedAt,
-                        Roles = roles.ToList()
-                    });
-                }
+                    UserId = user.Id,
+                    FullName = user.FullName ?? string.Empty,
+                    Email = user.Email ?? string.Empty,
+                    PhoneNumber = user.PhoneNumber ?? "",
+                    AvatarUrl = user.AvatarUrl ?? string.Empty,
+                    IsActive = user.IsActive,
+                    CreatedAt = user.CreatedAt,
+                    Roles = rolesByUser.TryGetValue(user.Id, out var roles) ? roles : new List<string>()
+                }).ToList();
 
                 return ApiResponse<List<UserListItemDto>>.SuccessResult(staffList);
             }

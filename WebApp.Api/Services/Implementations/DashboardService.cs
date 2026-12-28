@@ -36,14 +36,31 @@ namespace WebApp.Api.Services.Implementations
                 var sixMonthsAgo = firstDayThisMonth.AddMonths(-5);
 
                 // 1. TÀI CHÍNH & DOANH THU
-                var completedOrdersQuery = _context.Orders.Where(o => o.Status == (int)OrderStatus.Completed);
-                var totalRevenue = await completedOrdersQuery.SumAsync(o => (decimal?)o.TotalAmount) ?? 0m;
-                var revenueThisMonth = await completedOrdersQuery
-                    .Where(o => o.OrderDate >= firstDayThisMonth)
-                    .SumAsync(o => (decimal?)o.TotalAmount) ?? 0m;
-                var revenueLastMonth = await completedOrdersQuery
-                    .Where(o => o.OrderDate >= firstDayLastMonth && o.OrderDate < firstDayThisMonth)
-                    .SumAsync(o => (decimal?)o.TotalAmount) ?? 0m;
+                // Gom toàn bộ Count/Sum trên Orders vào 1 truy vấn duy nhất
+                var ordersAgg = await _context.Orders
+                    .AsNoTracking()
+                    .GroupBy(_ => 1)
+                    .Select(g => new
+                    {
+                        TotalRevenue = g.Sum(o => o.Status == (int)OrderStatus.Completed ? o.TotalAmount : 0m),
+                        RevenueThisMonth = g.Sum(o =>
+                            o.Status == (int)OrderStatus.Completed && o.OrderDate >= firstDayThisMonth ? o.TotalAmount : 0m),
+                        RevenueLastMonth = g.Sum(o =>
+                            o.Status == (int)OrderStatus.Completed && o.OrderDate >= firstDayLastMonth && o.OrderDate < firstDayThisMonth
+                                ? o.TotalAmount : 0m),
+                        CompletedOrders = g.Sum(o => o.Status == (int)OrderStatus.Completed ? 1 : 0),
+                        TotalOrders = g.Count(),
+                        PendingOrders = g.Sum(o => o.Status == (int)OrderStatus.Pending ? 1 : 0),
+                        ProcessingOrders = g.Sum(o => o.Status == (int)OrderStatus.Processing ? 1 : 0),
+                        ShippingOrders = g.Sum(o => o.Status == (int)OrderStatus.Shipping ? 1 : 0),
+                        CancelledOrders = g.Sum(o => o.Status == (int)OrderStatus.Cancelled ? 1 : 0),
+                        ReturnedOrders = g.Sum(o => o.Status == (int)OrderStatus.Returned ? 1 : 0)
+                    })
+                    .FirstOrDefaultAsync();
+
+                var totalRevenue = ordersAgg?.TotalRevenue ?? 0m;
+                var revenueThisMonth = ordersAgg?.RevenueThisMonth ?? 0m;
+                var revenueLastMonth = ordersAgg?.RevenueLastMonth ?? 0m;
 
                 // Tính % Tăng trưởng doanh thu so với tháng trước
                 decimal revenueGrowthPercent = 0m;
@@ -55,31 +72,45 @@ namespace WebApp.Api.Services.Implementations
                 {
                     revenueGrowthPercent = 100m;
                 }
-                var completedOrdersCount = await completedOrdersQuery.CountAsync();
+                var completedOrdersCount = ordersAgg?.CompletedOrders ?? 0;
                 decimal averageOrderValue = completedOrdersCount > 0 ? Math.Round(totalRevenue / completedOrdersCount, 0) : 0m;
 
-                // 2. VẬN HÀNH & ĐƠN HÀNG
-                var totalOrders = await _context.Orders.CountAsync();
-                var pendingOrders = await _context.Orders.CountAsync(o => o.Status == (int)OrderStatus.Pending);
-                var processingOrders = await _context.Orders.CountAsync(o => o.Status == (int)OrderStatus.Processing);
-                var shippingOrders = await _context.Orders.CountAsync(o => o.Status == (int)OrderStatus.Shipping);
-                var cancelledOrders = await _context.Orders.CountAsync(o => o.Status == (int)OrderStatus.Cancelled);
-                var returnedOrders = await _context.Orders.CountAsync(o => o.Status == (int)OrderStatus.Returned);
+                var totalOrders = ordersAgg?.TotalOrders ?? 0;
+                var pendingOrders = ordersAgg?.PendingOrders ?? 0;
+                var processingOrders = ordersAgg?.ProcessingOrders ?? 0;
+                var shippingOrders = ordersAgg?.ShippingOrders ?? 0;
+                var cancelledOrders = ordersAgg?.CancelledOrders ?? 0;
+                var returnedOrders = ordersAgg?.ReturnedOrders ?? 0;
                 double orderSuccessRate = totalOrders > 0
                     ? Math.Round(((double)completedOrdersCount / totalOrders) * 100, 1)
                     : 0.0;
 
-                // 3. KHO BÃI & SẢN PHẨM
-                var totalProducts = await _context.Products.CountAsync();
-                var totalStockQuantity = await _context.Products.SumAsync(p => (int?)p.StockQuantity) ?? 0;
-                var totalInventoryValue = await _context.Products.SumAsync(p => (decimal?)(p.Price * p.StockQuantity)) ?? 0m;
-                var healthyStockCount = await _context.Products.CountAsync(p => p.StockQuantity > 5);
-                var lowStockCount = await _context.Products.CountAsync(p => p.StockQuantity >= 1 && p.StockQuantity <= 5);
-                var outOfStockCount = await _context.Products.CountAsync(p => p.StockQuantity == 0);
+                // 2. KHO BÃI & SẢN PHẨM
+                // 1 truy vấn load toàn bộ các dữ liệu cần thiết
+                var productsAgg = await _context.Products
+                    .AsNoTracking()
+                    .GroupBy(_ => 1)
+                    .Select(g => new
+                    {
+                        TotalProducts = g.Count(),
+                        TotalStockQuantity = g.Sum(p => p.StockQuantity),
+                        TotalInventoryValue = g.Sum(p => p.Price * p.StockQuantity),
+                        HealthyStockCount = g.Sum(p => p.StockQuantity > 5 ? 1 : 0),
+                        LowStockCount = g.Sum(p => p.StockQuantity >= 1 && p.StockQuantity <= 5 ? 1 : 0),
+                        OutOfStockCount = g.Sum(p => p.StockQuantity == 0 ? 1 : 0)
+                    })
+                    .FirstOrDefaultAsync();
 
-                // 4. KHÁCH HÀNG & PHÂN KHÚC
-                var customerUserIds = from ur in _context.UserRoles
-                                      join r in _roleManager.Roles on ur.RoleId equals r.Id
+                var totalProducts = productsAgg?.TotalProducts ?? 0;
+                var totalStockQuantity = productsAgg?.TotalStockQuantity ?? 0;
+                var totalInventoryValue = productsAgg?.TotalInventoryValue ?? 0m;
+                var healthyStockCount = productsAgg?.HealthyStockCount ?? 0;
+                var lowStockCount = productsAgg?.LowStockCount ?? 0;
+                var outOfStockCount = productsAgg?.OutOfStockCount ?? 0;
+
+                // 3. KHÁCH HÀNG & PHÂN KHÚC
+                var customerUserIds = from ur in _context.UserRoles.AsNoTracking()
+                                      join r in _context.Roles.AsNoTracking() on ur.RoleId equals r.Id
                                       where r.Name == "Customer"
                                       select ur.UserId;
 
@@ -92,6 +123,7 @@ namespace WebApp.Api.Services.Implementations
 
                 // Thống kê khách đã mua hàng vs chưa mua hàng
                 var customerOrderCounts = await _context.Orders
+                    .AsNoTracking()
                     .Where(c => customerUserIds.Contains(c.UserId))
                     .GroupBy(o => o.UserId)
                     .Select(g => new { UserId = g.Key, Count = g.Count() })
@@ -103,8 +135,9 @@ namespace WebApp.Api.Services.Implementations
                     ? Math.Round(((double)repeatCustomers / customersWithOrders) * 100, 1)
                     : 0.0;
 
-                // 5. BIỂU ĐỒ 1: DOANH THU 6 THÁNG GẦN NHẤT
+                // 4. BIỂU ĐỒ 1: DOANH THU 6 THÁNG GẦN NHẤT
                 var ordersLast6Months = await _context.Orders
+                    .AsNoTracking()
                     .Where(o => o.Status == (int)OrderStatus.Completed && o.OrderDate >= sixMonthsAgo)
                     .Select(o => new { o.OrderDate, o.TotalAmount })
                     .ToListAsync();
@@ -123,8 +156,9 @@ namespace WebApp.Api.Services.Implementations
                     ));
                 }
 
-                // 6. BIỂU ĐỒ 2: DOANH THU THEO THỂ LOẠI SÁCH
+                // 5. BIỂU ĐỒ 2: DOANH THU THEO THỂ LOẠI SÁCH
                 var categoryRaw = await _context.OrderItems
+                    .AsNoTracking()
                     .Where(oi => oi.Order.Status == (int)OrderStatus.Completed)
                     .GroupBy(oi => oi.Product.Category.CategoryName)
                     .Select(g => new
@@ -140,9 +174,9 @@ namespace WebApp.Api.Services.Implementations
                     .Select(x => new CategoryRevenueDto(x.CategoryName, x.TotalRevenue, x.TotalSold))
                     .ToList();
 
-                // 7. THỐNG KÊ MÔ HÌNH SÁCH
-                int freeBooksCount = await _context.FreeBooks.CountAsync();
-                int donationBooksCount = await _context.BookDonations.CountAsync();
+                // 6. THỐNG KÊ MÔ HÌNH SÁCH
+                int freeBooksCount = await _context.FreeBooks.AsNoTracking().CountAsync();
+                int donationBooksCount = await _context.BookDonations.AsNoTracking().CountAsync();
                 var bookDistribution = new BookModelDistributionDto(
                     CommercialBookCount: totalProducts,
                     FreeBookCount: freeBooksCount,
@@ -180,9 +214,9 @@ namespace WebApp.Api.Services.Implementations
 
                 return ApiResponse<DashboardStatsDto>.SuccessResult(statsDto, "Lấy dữ liệu phân tích BI thành công.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                return ApiResponse<DashboardStatsDto>.FailureResult("Lỗi khi tổng hợp báo cáo.", new List<string> { ex.Message });
+                return ApiResponse<DashboardStatsDto>.FailureResult("Lỗi khi tổng hợp báo cáo.");
             }
         }
     }
