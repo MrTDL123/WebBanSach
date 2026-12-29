@@ -276,6 +276,7 @@ builder.Services.AddScoped<ICustomerReturnService, CustomerReturnService>();
 builder.Services.AddScoped<ICustomerAddressService, CustomerAddressService>();
 builder.Services.AddScoped<ICustomerOrderService, CustomerOrderService>();
 builder.Services.AddScoped<IAdminService, AdminService>();
+builder.Services.AddScoped<IThemeService, ThemeService>();
 
 //Trong cùng 1 HTTP Request (ví dụ: khi người dùng bấm Lưu sách gồm 1 ảnh bìa + 5 ảnh phụ),
 //chỉ có duy nhất 1 đối tượng FileStorageService được tạo ra và dùng chung cho toàn bộ request đó.
@@ -333,6 +334,7 @@ builder.Services.AddProblemDetails();
 // OutputCache cho dữ liệu catalog/categories công khai (GET AllowAnonymous)
 const string CatalogPublicPolicy = "CatalogPublic";
 const string CategoriesPublicPolicy = "CategoriesPublic";
+const string ThemePublicPolicy = "ThemePublic";
 builder.Services.AddOutputCache(options =>
 {
     options.AddPolicy(CatalogPublicPolicy, policy => policy
@@ -341,6 +343,9 @@ builder.Services.AddOutputCache(options =>
     options.AddPolicy(CategoriesPublicPolicy, policy => policy
         .Expire(TimeSpan.FromMinutes(5))
         .Tag("categories"));
+    options.AddPolicy(ThemePublicPolicy, policy => policy
+        .Expire(TimeSpan.FromSeconds(60))
+        .Tag("theme"));
 });
 
 // Rate limit chống brute-force/email bombing cho nhóm endpoint xác thực: 15 req/phút theo IP

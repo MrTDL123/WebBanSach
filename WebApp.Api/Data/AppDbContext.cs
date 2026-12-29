@@ -70,6 +70,8 @@ public partial class AppDbContext : IdentityDbContext<User, Role, string>
 
     public DbSet<RefreshToken> RefreshTokens { get; set; }
 
+    public DbSet<StorefrontTheme> StorefrontThemes { get; set; }
+
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
