@@ -1,7 +1,11 @@
+using Microsoft.AspNetCore.OutputCaching;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using WebApp.Api.Data;
 using WebApp.Api.Entities;
+using WebApp.Api.Hubs;
 using WebApp.Api.Services.Interfaces;
+using WebApp.Shared.Constants;
 using WebApp.Shared.Dtos.Common;
 using WebApp.Shared.Dtos.Management.ContentAndMarketing;
 
@@ -11,11 +15,50 @@ namespace WebApp.Api.Services.Implementations
     {
         private readonly AppDbContext _context;
         private readonly IFileStorageService _fileStorageService;
+        private readonly IOutputCacheStore _outputCacheStore;
+        private readonly IHubContext<UpdateBroadcastHub> _hubContext;
+        private readonly ILogger<ContentService> _logger;
 
-        public ContentService(AppDbContext context, IFileStorageService fileStorageService, ILogger<ContentService> logger)
+        public ContentService(
+            AppDbContext context,
+            IFileStorageService fileStorageService,
+            IOutputCacheStore outputCacheStore,
+            IHubContext<UpdateBroadcastHub> hubContext,
+            ILogger<ContentService> logger)
         {
             _context = context;
             _fileStorageService = fileStorageService;
+            _outputCacheStore = outputCacheStore;
+            _hubContext = hubContext;
+            _logger = logger;
+        }
+
+        // Xóa cache catalog công khai sau khi Admin thay đổi sản phẩm
+        private async Task EvictCatalogCacheAsync()
+        {
+            try
+            {
+                await _outputCacheStore.EvictByTagAsync("catalog", CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Không thể evict OutputCache tag catalog");
+            }
+        }
+
+        // Báo cho nhóm công khai "storefront" tải lại catalog (chỉ tên sự kiện, không có dữ liệu cá nhân)
+        private async Task BroadcastCatalogUpdatedAsync()
+        {
+            try
+            {
+                await _hubContext.Clients
+                    .Group(RealtimeEvents.StorefrontGroup)
+                    .SendAsync(RealtimeEvents.ReceiveCatalogUpdated);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Không thể broadcast {Event}", RealtimeEvents.ReceiveCatalogUpdated);
+            }
         }
 
         /// <summary>
@@ -200,6 +243,9 @@ namespace WebApp.Api.Services.Implementations
                     }
                 }
 
+                await EvictCatalogCacheAsync();
+                await BroadcastCatalogUpdatedAsync();
+
                 return ApiResponse<bool>.SuccessResult(true, "Cập nhật sản phẩm thành công.");
             }
             catch (Exception)
@@ -280,6 +326,9 @@ namespace WebApp.Api.Services.Implementations
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
 
+                await EvictCatalogCacheAsync();
+                await BroadcastCatalogUpdatedAsync();
+
                 return ApiResponse<bool>.SuccessResult(true, "Thêm sản phẩm mới thành công.");
             }
             catch (Exception)
@@ -355,6 +404,9 @@ namespace WebApp.Api.Services.Implementations
             {
                 return ApiResponse<bool>.FailureResult($"Lỗi khi xóa sản phẩm. Vui lòng thử lại sau.");
             }
+
+            await EvictCatalogCacheAsync();
+            await BroadcastCatalogUpdatedAsync();
 
             return ApiResponse<bool>.SuccessResult(true, "Xóa sản phẩm thành công");
         }

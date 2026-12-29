@@ -1,8 +1,10 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.OutputCaching;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using WebApp.Api.Data;
 using WebApp.Api.Entities;
+using WebApp.Api.Hubs;
 using WebApp.Api.Services.Interfaces;
 using WebApp.Shared.Constants;
 using WebApp.Shared.Dtos.Common;
@@ -16,15 +18,18 @@ namespace WebApp.Api.Services.Implementations
 
         private readonly AppDbContext _context;
         private readonly IOutputCacheStore _outputCacheStore;
+        private readonly IHubContext<UpdateBroadcastHub> _hubContext;
         private readonly ILogger<ThemeService> _logger;
 
         public ThemeService(
             AppDbContext context,
             IOutputCacheStore outputCacheStore,
+            IHubContext<UpdateBroadcastHub> hubContext,
             ILogger<ThemeService> logger)
         {
             _context = context;
             _outputCacheStore = outputCacheStore;
+            _hubContext = hubContext;
             _logger = logger;
         }
 
@@ -135,6 +140,7 @@ namespace WebApp.Api.Services.Implementations
                 _context.StorefrontThemes.Add(theme);
                 await _context.SaveChangesAsync(ct);
                 await EvictThemeCacheAsync(ct);
+                await BroadcastThemeUpdatedAsync(ct);
 
                 return ApiResponse<ActiveThemeDto>.SuccessResult(MapToDto(theme), "Tạo theme thành công.");
             }
@@ -171,6 +177,7 @@ namespace WebApp.Api.Services.Implementations
 
                 await _context.SaveChangesAsync(ct);
                 await EvictThemeCacheAsync(ct);
+                await BroadcastThemeUpdatedAsync(ct);
 
                 return ApiResponse<ActiveThemeDto>.SuccessResult(MapToDto(theme), "Cập nhật theme thành công.");
             }
@@ -196,6 +203,7 @@ namespace WebApp.Api.Services.Implementations
 
                 await _context.SaveChangesAsync(ct);
                 await EvictThemeCacheAsync(ct);
+                await BroadcastThemeUpdatedAsync(ct);
 
                 return ApiResponse<ActiveThemeDto>.SuccessResult(
                     MapToDto(theme),
@@ -221,6 +229,7 @@ namespace WebApp.Api.Services.Implementations
                 _context.StorefrontThemes.Remove(theme);
                 await _context.SaveChangesAsync(ct);
                 await EvictThemeCacheAsync(ct);
+                await BroadcastThemeUpdatedAsync(ct);
 
                 return ApiResponse<bool>.SuccessResult(true, "Xóa theme thành công.");
             }
@@ -333,6 +342,21 @@ namespace WebApp.Api.Services.Implementations
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Không thể evict OutputCache tag {Tag}", ThemeCacheTag);
+            }
+        }
+
+        // Báo cho nhóm công khai "storefront" tải lại theme
+        private async Task BroadcastThemeUpdatedAsync(CancellationToken ct)
+        {
+            try
+            {
+                await _hubContext.Clients
+                    .Group(RealtimeEvents.StorefrontGroup)
+                    .SendAsync(RealtimeEvents.ReceiveThemeUpdated, cancellationToken: ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Không thể broadcast {Event}", RealtimeEvents.ReceiveThemeUpdated);
             }
         }
     }

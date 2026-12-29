@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using System;
 using System.Collections.Generic;
@@ -5,7 +6,9 @@ using System.Linq;
 using System.Threading.Tasks;
 using WebApp.Api.Data;
 using WebApp.Api.Entities;
+using WebApp.Api.Hubs;
 using WebApp.Api.Services.Interfaces;
+using WebApp.Shared.Constants;
 using WebApp.Shared.Dtos.Common;
 using WebApp.Shared.Dtos.CustomerDtos.Order;
 using WebApp.Shared.Enums;
@@ -15,10 +18,47 @@ namespace WebApp.Api.Services.Implementations
     public class CustomerOrderService : ICustomerOrderService
     {
         private readonly AppDbContext _context;
+        private readonly IHubContext<UpdateBroadcastHub> _hubContext;
+        private readonly ILogger<CustomerOrderService> _logger;
 
-        public CustomerOrderService(AppDbContext context)
+        public CustomerOrderService(
+            AppDbContext context,
+            IHubContext<UpdateBroadcastHub> hubContext,
+            ILogger<CustomerOrderService> logger)
         {
             _context = context;
+            _hubContext = hubContext;
+            _logger = logger;
+        }
+
+        // Tồn kho công khai → chỉ group "storefront"; trạng thái đơn → chỉ group riêng user:{userId}
+        private async Task BroadcastStockUpdatedAsync()
+        {
+            try
+            {
+                await _hubContext.Clients
+                    .Group(RealtimeEvents.StorefrontGroup)
+                    .SendAsync(RealtimeEvents.ReceiveStockUpdated);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Không thể broadcast {Event}", RealtimeEvents.ReceiveStockUpdated);
+            }
+        }
+
+        private async Task BroadcastOrderStatusUpdatedAsync(string userId, int orderId)
+        {
+            if (string.IsNullOrWhiteSpace(userId)) return;
+            try
+            {
+                await _hubContext.Clients
+                    .Group(RealtimeEvents.UserGroup(userId))
+                    .SendAsync(RealtimeEvents.ReceiveOrderStatusUpdated, orderId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Không thể broadcast {Event} cho user", RealtimeEvents.ReceiveOrderStatusUpdated);
+            }
         }
 
         public async Task<ApiResponse<VoucherApplyResultDto>> ApplyVoucherAsync(ApplyVoucherDto dto)
@@ -274,6 +314,10 @@ namespace WebApp.Api.Services.Implementations
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
 
+                // Sau khi commit: báo tồn kho cho storefront và trạng thái đơn cho riêng user
+                await BroadcastStockUpdatedAsync();
+                await BroadcastOrderStatusUpdatedAsync(userId, order.OrderId);
+
                 var orderDto = new OrderDto(
                     order.OrderId,
                     order.OrderCode,
@@ -480,6 +524,10 @@ namespace WebApp.Api.Services.Implementations
                 }
 
                 await transaction.CommitAsync();
+
+                // Sau khi commit: báo tồn kho cho storefront và trạng thái đơn cho riêng user
+                await BroadcastStockUpdatedAsync();
+                await BroadcastOrderStatusUpdatedAsync(userId, orderId);
 
                 return ApiResponse<bool>.SuccessResult(true, "Hủy đơn hàng thành công và đã hoàn lại số lượng sản phẩm vào kho.");
             }
